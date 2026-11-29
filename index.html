@@ -771,6 +771,8 @@ async function screenMatch(mid) {
     <div class="card" id="tally"></div>
     <div class="card" id="mlist"></div>
     <div id="bulk"></div>
+    <h2>動画編集用に書き出す(点数表示)</h2>
+    <div class="card" id="exportBox"></div>
     <button class="btn block" data-go="#/r/${m.id}">振り返りへ ›</button>`;
   bindGo();
   for (const [id, key] of [["date", "date"], ["opp", "oppType"]]) {
@@ -1104,6 +1106,126 @@ async function screenMatch(mid) {
     drawTimeline();
   }
   drawMarkers();
+  drawExport(m, save, player);
+}
+
+// ---------- 動画編集用の書き出し(Final Cut Pro 用 FCPXML・字幕 SRT) ----------
+// 得点・失点のしるしから、点数の切り替わり(時刻・ゲームカウント・いまのゲームの点数・サーブ権)を作る
+function scoreTimeline(m, o) {
+  const need = Math.ceil((m.bestOf || 5) / 2);
+  const pts = (m.markers || []).filter((k) => markKind(k) !== "note").sort((a, b) => a.t - b.t);
+  const ev = []; let me = 0, op = 0, w = 0, l = 0, g = 0, decided = false, last = null;
+  // サーブ権:各ゲームの最初のサーブはゲームごとに交代。2本ずつ交代、10-10 からは1本ずつ
+  const server = () => {
+    const first = (g % 2 === 0) === (o.firstServe !== "opp") ? "me" : "opp";
+    const p = me + op, idx = p < 20 ? Math.floor(p / 2) % 2 : p % 2;
+    return idx === 0 ? first : first === "me" ? "opp" : "me";
+  };
+  const push = (t, extra) => ev.push({ t: Math.max(0, t), me, op, w, l, srv: decided ? "" : server(), done: decided, last, extra });
+  push(0);
+  for (const k of pts) {
+    if (decided) break;
+    markKind(k) === "point" ? me++ : op++;
+    const t = k.t - (+o.offset || 0);
+    if ((me >= 11 || op >= 11) && Math.abs(me - op) >= 2) {
+      last = [me, op]; me > op ? w++ : l++;
+      if (w === need || l === need) decided = true;
+      me = 0; op = 0; g++;
+    }
+    push(t);
+  }
+  return ev;
+}
+function scoreText(e, o) {
+  const dot = (who) => (e.srv === who ? "●" : "　");
+  if (e.done) return `${o.myName}  ${e.w}\n${o.oppName}  ${e.l}\n試合終了${e.last ? `(${e.last[0]}-${e.last[1]})` : ""}`;
+  return `${dot("me")}${o.myName}  ${e.w}  ${e.me}\n${dot("opp")}${o.oppName}  ${e.l}  ${e.op}`;
+}
+const pad = (n, z = 2) => String(n).padStart(z, "0");
+function srtTime(t) { const ms = Math.round(t * 1000); return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)},${pad(ms % 1000, 3)}`; }
+function buildSRT(ev, end, o) {
+  return ev.map((e, i) => { const t2 = i + 1 < ev.length ? ev[i + 1].t : end; return t2 > e.t ? `${i + 1}\n${srtTime(e.t)} --> ${srtTime(t2)}\n${scoreText(e, o)}\n` : ""; }).filter(Boolean).join("\n");
+}
+const FPS = { "23.976": [1001, 24000, "2398"], "24": [100, 2400, "24"], "25": [100, 2500, "25"], "29.97": [1001, 30000, "2997"], "30": [100, 3000, "30"], "50": [100, 5000, "50"], "59.94": [1001, 60000, "5994"], "60": [100, 6000, "60"] };
+const RES = { "1920x1080": ["1080p", 1920, 1080], "3840x2160": ["2160p", 3840, 2160], "1280x720": ["720p", 1280, 720] };
+function buildFCPXML(ev, end, o, m) {
+  const [num, den, code] = FPS[o.fps] || FPS["30"], [rname, W, H] = RES[o.res] || RES["1920x1080"];
+  const fr = (t) => { const f = Math.round((t * den) / num); return f ? `${f * num}/${den}s` : "0s"; };
+  const x = (str) => String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const titles = ev.map((e, i) => {
+    const t2 = i + 1 < ev.length ? ev[i + 1].t : end; if (!(t2 > e.t)) return "";
+    const dur = Math.max(Math.round(((t2 - e.t) * den) / num), 1) * num;
+    return `          <title ref="r2" lane="1" offset="${fr(e.t)}" name="スコア ${i}" start="0s" duration="${dur}/${den}s">
+            <text><text-style ref="ts${i}">${x(scoreText(e, o)).replace(/\n/g, "&#10;")}</text-style></text>
+            <text-style-def id="ts${i}"><text-style font="Hiragino Sans" fontSize="${Math.round(H / 18)}" fontFace="W6" fontColor="1 1 1 1" alignment="left" strokeColor="0 0 0 1" strokeWidth="2"/></text-style-def>
+          </title>`;
+  }).filter(Boolean).join("\n");
+  const markers = (m.markers || []).filter((k) => markKind(k) !== "note").sort((a, b) => a.t - b.t)
+    .map((k) => `          <marker start="${fr(Math.max(0, k.t))}" duration="${num}/${den}s" value="${x(KINDS[markKind(k)].label + (patternLabel(k) ? " " + patternLabel(k) : ""))}"/>`).join("\n");
+  const total = Math.ceil((end * den) / num) * num;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.9">
+  <resources>
+    <format id="r1" name="FFVideoFormat${rname}${code}" frameDuration="${num}/${den}s" width="${W}" height="${H}"/>
+    <effect id="r2" name="Basic Title" uid=".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"/>
+  </resources>
+  <library>
+    <event name="ノビシロノート">
+      <project name="${x(`${m.date} ${o.myName} vs ${o.oppName} 点数表示`)}">
+        <sequence format="r1" duration="${total}/${den}s" tcStart="0s" tcFormat="NDF">
+          <spine>
+            <gap name="点数表示" offset="0s" start="0s" duration="${total}/${den}s">
+${markers}
+${titles}
+            </gap>
+          </spine>
+        </sequence>
+      </project>
+    </event>
+  </library>
+</fcpxml>
+`;
+}
+function downloadText(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function drawExport(m, save, player) {
+  const box = document.getElementById("exportBox"); if (!box) return;
+  const pl = await get("players", m.playerId);
+  const o = Object.assign({ myName: pl ? pl.nickname : "自分", oppName: m.oppName || "相手", firstServe: "me", offset: 1, fps: "30", res: "1920x1080" }, m.exportOpt || {});
+  const hasPts = (m.markers || []).some((k) => markKind(k) !== "note");
+  const ev = scoreTimeline(m, o);
+  box.innerHTML = `
+    <p class="muted" style="margin-top:0">得点・失点のしるしから点数の切り替わりを作り、Final Cut Pro に読み込める編集データ(FCPXML)と字幕(SRT)に書き出します。点数は編集ソフトの中で文字・位置・見た目を自由に変えられます。</p>
+    <div class="row"><div class="grow"><label style="margin-top:0">自分の名前</label><input id="ex_me" value="${esc(o.myName)}"></div>
+      <div class="grow"><label style="margin-top:0">相手の名前</label><input id="ex_opp" value="${esc(o.oppName)}"></div></div>
+    <label>第1ゲームの最初のサーブ</label>
+    <div class="chips">${[["me", "自分"], ["opp", "相手"]].map(([v, l]) => `<button class="chip ${o.firstServe === v ? "on" : ""}" data-ex-serve="${v}">${l}</button>`).join("")}</div>
+    <div class="row" style="margin-top:6px">
+      <div class="grow"><label>点数を変える時刻</label><select id="ex_off">${[0, 0.5, 1, 1.5, 2, 3].map((v) => `<option value="${v}" ${+o.offset === v ? "selected" : ""}>しるしの ${v} 秒前</option>`).join("")}</select></div>
+      <div class="grow"><label>フレームレート</label><select id="ex_fps">${Object.keys(FPS).map((v) => `<option ${o.fps === v ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      <div class="grow"><label>解像度</label><select id="ex_res">${Object.keys(RES).map((v) => `<option ${o.res === v ? "selected" : ""}>${v}</option>`).join("")}</select></div></div>
+    <div class="muted" style="font-size:13px;margin-top:8px">${hasPts ? `点数の切り替わり ${ev.length - 1} 回 ・ 最後の表示:${esc(scoreText(ev[ev.length - 1], o).replace(/\n/g, " / "))}` : "得点・失点のしるしを付けると書き出せます"}</div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn grow" id="ex_fcp" ${hasPts ? "" : "disabled"}>Final Cut Pro 用(FCPXML)</button>
+      <button class="btn sub grow" id="ex_srt" ${hasPts ? "" : "disabled"}>字幕(SRT)</button></div>
+    <p class="muted" style="font-size:13px;margin:8px 0 0">● はサーブ権。2本ずつ交代、10-10 からは1本ずつ、ゲームごとに最初のサーブを交代して計算します。しるしを付けたのと同じ元の動画(切り取りなし)に合わせて使ってください。</p>`;
+  const persist = async () => { m.exportOpt = o; await save(); drawExport(m, save, player); };
+  box.querySelector("#ex_me").onchange = (e) => { o.myName = e.target.value.trim() || "自分"; persist(); };
+  box.querySelector("#ex_opp").onchange = (e) => { o.oppName = e.target.value.trim() || "相手"; persist(); };
+  box.querySelectorAll("[data-ex-serve]").forEach((b) => (b.onclick = () => { o.firstServe = b.dataset.exServe; persist(); }));
+  box.querySelector("#ex_off").onchange = (e) => { o.offset = +e.target.value; persist(); };
+  box.querySelector("#ex_fps").onchange = (e) => { o.fps = e.target.value; persist(); };
+  box.querySelector("#ex_res").onchange = (e) => { o.res = e.target.value; persist(); };
+  const endTime = () => { const d = player && player.duration(); const lastT = ev[ev.length - 1].t; return Math.max(d || 0, lastT + 10); };
+  // ファイル名は英数字だけにする(日本語のファイル名はブラウザによって保存名が崩れるため)
+  const base = `nobishiro_${m.date}_${(m.id || "").slice(0, 6)}`;
+  const f = box.querySelector("#ex_fcp"); if (f) f.onclick = () => { downloadText(`${base}_score.fcpxml`, buildFCPXML(ev, endTime(), o, m), "application/xml"); toast("FCPXML を書き出しました"); };
+  const sr = box.querySelector("#ex_srt"); if (sr) sr.onclick = () => { downloadText(`${base}_score.srt`, buildSRT(ev, endTime(), o), "text/plain"); toast("字幕(SRT)を書き出しました"); };
 }
 
 // ---------- ラリーの区切りの自動検出(テスト版) ----------
