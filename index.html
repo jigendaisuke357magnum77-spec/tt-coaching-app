@@ -125,6 +125,8 @@
   .tbox { border-radius: 10px; padding: 6px 4px 8px; text-align: center; background: var(--chip); border-top: 4px solid; }
   .tbox b { display: block; font-size: 26px; line-height: 1.3; font-variant-numeric: tabular-nums; }
   .tbox span { font-size: 13px; color: var(--muted); }
+  #aiPanel { position: fixed; inset: 0; z-index: 70; background: var(--bg); overflow: auto; padding: calc(12px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom)); }
+  #aiPanel textarea { min-height: 260px; font-size: 13px; line-height: 1.5; }
   #rallyPanel { position: fixed; inset: 0; z-index: 70; background: var(--bg); overflow: auto; padding: calc(12px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom)); }
   #rallyPanel video { max-height: 34vh; }
   .rbar { position: relative; height: 22px; background: var(--line); border-radius: 6px; overflow: hidden; margin: 8px 0; }
@@ -284,6 +286,7 @@ async function render() {
   revokeVideo();
   document.getElementById("fsBar")?.remove();
   document.getElementById("clsBar")?.remove();
+  document.getElementById("aiPanel")?.remove();
   document.body.classList.remove("classify");
   document.body.classList.remove("noscroll");
   const h = location.hash || "#/";
@@ -374,7 +377,9 @@ async function screenPlayer(pid, tab = "notes") {
       </button>`).join("") : `<div class="empty">練習の記録はまだありません</div>`;
     body += `<button class="btn fab" id="add">+ 今日の練習</button>`;
   } else if (tab === "trend") {
-    body = trendHTML(ms, ps, ns, ts);
+    body = `<div class="card"><b>🤖 AIに相談する</b>
+      <p class="muted" style="margin:4px 0 8px;font-size:14px">最近の記録をまとめた相談文を作ります。ChatGPT や Claude などに貼り付けて聞いてください(アプリからは送りません)。</p>
+      <div class="row"><button class="btn grow" data-ai="menu">次の練習メニュー</button><button class="btn sub grow" data-ai="review">最近の試合の振り返り</button></div></div>` + trendHTML(ms, ps, ns, ts);
   } else if (tab === "gear") {
     body = gearHTML(p, gear, activityDays(pid, ps, ms, ns, p.sessionMin || 120));
   } else {
@@ -406,6 +411,7 @@ async function screenPlayer(pid, tab = "notes") {
     if (!x) { x = { id: uid(), playerId: pid, date: today(), items: [], created: Date.now() }; await put("practices", x); }
     location.hash = "#/pr/" + x.id;
   };
+  $app.querySelectorAll("[data-ai]").forEach((b) => (b.onclick = () => openAIPanel(pid, b.dataset.ai)));
   $app.querySelectorAll("[data-gnew]").forEach((b) => (b.onclick = async () => {
     const g = { id: uid(), playerId: pid, part: b.dataset.gnew, name: "", since: today(), lifeHours: "", created: Date.now() };
     if (await editGear(g, true)) render();
@@ -1109,6 +1115,111 @@ async function screenMatch(mid) {
   drawExport(m, save, player);
 }
 
+// ---------- AIに相談する(段階1:相談文を作ってコピー。アプリからは送らない) ----------
+// 対戦相手の名前・チーム名、選手のニックネームは入れない(相手は戦型・利き手・ラバーだけ)
+const oppDesc = (m) => [m.oppType, m.oppHand ? handLabel(m.oppHand) + "利き" : "", rubberLabel(m) ? `ラバー ${rubberLabel(m)}` : ""].filter(Boolean).join("・") || "相手のタイプ不明";
+function matchLines(m, detail) {
+  const c = tallyKinds(m.markers), r = pointRate(c), L = [];
+  L.push(`- ${jpDate(m.date)} 相手:${oppDesc(m)} / 結果:${m.score || "スコアなし"}${m.result ? (m.result === "win" ? " 勝ち" : " 負け") : ""} / 得点 ${c.point}・失点 ${c.lost}${r != null ? `(得点率 ${r}%)` : ""}`);
+  const pts = (m.markers || []).filter((k) => markKind(k) !== "note");
+  const pat = (kind) => { const o = {}; for (const k of pts) if (markKind(k) === kind && patternLabel(k)) o[patternLabel(k)] = (o[patternLabel(k)] || 0) + 1; return Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => `${k}(${n})`).join("、"); };
+  if (pat("point")) L.push(`  得点が多いパターン:${pat("point")}`);
+  if (pat("lost")) L.push(`  失点が多いパターン:${pat("lost")}`);
+  const lostTags = {}; for (const k of pts) if (markKind(k) === "lost") for (const t of k.tags || []) lostTags[t] = (lostTags[t] || 0) + 1;
+  const lt = Object.entries(lostTags).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  if (lt.length) L.push(`  失点の場面のタグ:${lt.map(([t, n]) => `${t}(${n})`).join("、")}`);
+  if (detail) {
+    const notes = (m.markers || []).filter((k) => markLabel(k)).slice(0, 15).map((k) => `${fmt(k.t)} ${KINDS[markKind(k)].label}:${markLabel(k)}`);
+    if (notes.length) L.push(`  動画のメモ:${notes.join(" / ")}`);
+    if ((m.bodyNote || "").trim()) L.push(`  身体操作メモ:${m.bodyNote.trim()}`);
+    if ((m.coachComment || "").trim()) L.push(`  指導者のコメント:${m.coachComment.trim()}`);
+  }
+  if ((m.nextFocus || "").trim()) L.push(`  次に意識すると決めたこと:${m.nextFocus.trim()}`);
+  return L.join("\n");
+}
+async function buildAIPrompt(pid, kind, o) {
+  const [matches, practices, notes, tasks] = await Promise.all([all("matches"), all("practices"), all("notes"), all("tasks")]);
+  const ms = matches.filter((m) => m.playerId === pid).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const ps = practices.filter((x) => x.playerId === pid).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const ns = notes.filter((n) => n.playerId === pid).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const ts = tasks.filter((t) => t.playerId === pid && !t.done).slice(0, 5);
+  const focus = o.matchId ? matches.find((m) => m.id === o.matchId) : null;
+  const L = [];
+  L.push("あなたは経験のある卓球の指導者です。以下は私(卓球の選手)の最近の記録です。");
+  L.push(kind === "menu" ? "これをもとに、次の練習メニューを提案してください。" : focus ? "これをもとに、下の「振り返ってほしい試合」を振り返ってください。" : "これをもとに、最近の試合を振り返ってください。");
+  L.push("", "【私について】", `- レベル:${o.level}`);
+  if (kind === "menu") L.push(`- 次の練習時間:${o.minutes}分`, `- 練習の形:${o.partner}`);
+  if (focus) L.push("", "【振り返ってほしい試合】", matchLines(focus, true));
+  const others = ms.filter((m) => !focus || m.id !== focus.id);
+  if (others.length) L.push("", `【${focus ? "ほかの" : ""}最近の試合(新しい順・${others.length}試合)】`, ...others.map((m) => matchLines(m, false)));
+  const allC = tallyKinds(ms.flatMap((m) => m.markers || [])), allR = pointRate(allC);
+  if (allR != null && ms.length > 1) L.push(`- 最近 ${ms.length} 試合の合計:得点 ${allC.point}・失点 ${allC.lost}(得点率 ${allR}%)`);
+  if (ps.length) {
+    L.push("", "【最近の練習】");
+    for (const x of ps) {
+      const items = x.items.map((i) => `${i.kind || "種目なし"}${+i.minutes ? ` ${i.minutes}分` : ""}${i.stars ? ` できばえ${i.stars}/5` : ""}${i.memo ? `(${i.memo})` : ""}`).join("、");
+      const per = {}; for (const k of x.marks || []) { const it = k.item || "種目なし"; per[it] ||= { ok: 0, ng: 0 }; if (k.kind === "ok") per[it].ok++; if (k.kind === "ng") per[it].ng++; }
+      const pv = Object.entries(per).filter(([, v]) => v.ok + v.ng).map(([n, v]) => `${n} できた${v.ok}・課題${v.ng}`).join("、");
+      const ngText = (x.marks || []).filter((k) => k.kind === "ng" && k.text).map((k) => k.text).slice(0, 5).join("、");
+      L.push(`- ${jpDate(x.date)} ${items || "メニュー記録なし"}${pv ? ` / 練習動画:${pv}` : ""}${ngText ? ` / 課題の内容:${ngText}` : ""}`);
+    }
+  }
+  if (ns.length) { L.push("", "【最近の記録(今日の意識 → 次回の伸びしろ)】"); for (const n of ns) L.push(`- ${jpDate(n.date)} ${n.type === "match" ? "試合" : "練習"}:${n.focus || "—"} → ${n.next || "—"}${(n.tags || []).length ? `(やった技術:${n.tags.join("、")})` : ""}`); }
+  if (ts.length) L.push("", "【まだ取り組んでいない課題】", ...ts.map((t) => `- ${t.text}`));
+  L.push("", "【お願い】");
+  if (kind === "menu") L.push(
+    `1. 最初に「今日の意識ポイント」を1行で書いてください。`,
+    `2. ${o.minutes}分の練習メニューを、基本・応用・試合形式の3つ程度に分けて、時間配分・やり方・意識することを書いてください。練習の形(${o.partner})でできる内容にしてください。`,
+    `3. そのメニューを選んだ理由を、上の記録のどこから考えたかがわかるように短く書いてください。`,
+    `4. 練習のあとに「できた/課題」をどう確かめるかを1つ書いてください。`);
+  else L.push(
+    `1. 良かった点を2つまで、記録のどこからそう言えるかとあわせて書いてください。`,
+    `2. 失点につながっている課題を2つまで、優先度の高い順に書いてください。`,
+    `3. 次の練習で取り組むことを1つだけ、具体的に書いてください。`,
+    `4. 次に同じタイプの相手と戦うときの作戦を1つ書いてください。`);
+  L.push("", "記録にないことは推測で決めつけず、必要なら最初に質問してください。「必ず勝てる」「必ず上達する」のような言い切りはせず、目安として書いてください。けがにつながる無理な練習は勧めないでください。日本語で、スマホで読みやすい長さにしてください。");
+  return L.join("\n");
+}
+async function openAIPanel(pid, kind, matchId) {
+  const st = (await get("settings", "aiOpt")) || { id: "aiOpt" };
+  const o = { level: st.level || "中級(試合に出ている)", minutes: st.minutes || 90, partner: st.partner || "練習相手あり", matchId: matchId || "" };
+  const matches = (await all("matches")).filter((m) => m.playerId === pid).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const panel = document.createElement("div"); panel.id = "aiPanel"; document.body.appendChild(panel); document.body.classList.add("noscroll");
+  const close = () => { panel.remove(); document.body.classList.remove("noscroll"); };
+  const LEVELS = ["初級(始めたばかり)", "中級(試合に出ている)", "上級(大会で勝ち上がりたい)"], PARTNERS = ["練習相手あり", "多球(球出し)あり", "一人"];
+  const draw = async () => {
+    const text = await buildAIPrompt(pid, kind, o);
+    panel.innerHTML = `
+      <div class="row"><b class="grow" style="font-size:17px">🤖 AIに相談:${kind === "menu" ? "次の練習メニュー" : "試合の振り返り"}</b><button class="btn sub" id="aiClose">閉じる</button></div>
+      <div class="card" style="margin-top:10px">
+        <label style="margin-top:0">レベル</label><div class="chips">${LEVELS.map((v) => `<button class="chip ${o.level === v ? "on" : ""}" data-o="level" data-v="${v}">${v}</button>`).join("")}</div>
+        ${kind === "menu" ? `<label>次の練習時間</label><div class="chips">${[30, 60, 90, 120].map((v) => `<button class="chip ${o.minutes === v ? "on" : ""}" data-o="minutes" data-v="${v}">${v}分</button>`).join("")}</div>
+          <label>練習の形</label><div class="chips">${PARTNERS.map((v) => `<button class="chip ${o.partner === v ? "on" : ""}" data-o="partner" data-v="${v}">${v}</button>`).join("")}</div>`
+        : `<label>振り返る試合</label><select id="aiMatchSel"><option value="">最近の試合をまとめて</option>${matches.map((m) => `<option value="${m.id}" ${o.matchId === m.id ? "selected" : ""}>${jpDate(m.date)} vs ${esc(oppDesc(m))}</option>`).join("")}</select>`}
+      </div>
+      <label>相談文(書き換えてもかまいません)</label>
+      <textarea id="aiText">${esc(text)}</textarea>
+      <button class="btn block" id="aiCopy">📋 コピーする</button>
+      <div class="row" style="margin-top:8px"><button class="btn sub grow" id="aiGpt">ChatGPT を開く</button><button class="btn sub grow" id="aiClaude">Claude を開く</button></div>
+      <p class="muted" style="font-size:13px">コピーしてから、開いた AI アプリに貼り付けて送ってください。相談文には、対戦相手の名前・チーム名と選手のニックネームは入れていません。送るかどうかは自分で決めてください。AI の答えは目安です。指導者とも確かめてください。</p>`;
+    panel.querySelector("#aiClose").onclick = close;
+    panel.querySelectorAll("[data-o]").forEach((b) => (b.onclick = async () => {
+      o[b.dataset.o] = b.dataset.o === "minutes" ? +b.dataset.v : b.dataset.v;
+      await put("settings", { id: "aiOpt", level: o.level, minutes: o.minutes, partner: o.partner }); draw();
+    }));
+    const sel = panel.querySelector("#aiMatchSel"); if (sel) sel.onchange = () => { o.matchId = sel.value; draw(); };
+    const copy = async () => {
+      const t = panel.querySelector("#aiText").value;
+      try { await navigator.clipboard.writeText(t); toast("コピーしました。AI アプリに貼り付けてください"); return true; }
+      catch { panel.querySelector("#aiText").select(); toast("文章を選びました。コピーしてください"); return false; }
+    };
+    panel.querySelector("#aiCopy").onclick = copy;
+    panel.querySelector("#aiGpt").onclick = async () => { await copy(); window.open("https://chatgpt.com/", "_blank"); };
+    panel.querySelector("#aiClaude").onclick = async () => { await copy(); window.open("https://claude.ai/new", "_blank"); };
+  };
+  draw();
+}
+
 // ---------- 動画編集用の書き出し(Final Cut Pro 用 FCPXML・字幕 SRT) ----------
 // 得点・失点のしるしから、点数の切り替わり(時刻・ゲームカウント・いまのゲームの点数・サーブ権)を作る
 function scoreTimeline(m, o) {
@@ -1739,7 +1850,8 @@ async function screenReview(mid) {
     <div class="card"><textarea id="bodyNote" placeholder="重心、体の使い方など">${esc(m.bodyNote)}</textarea></div>
     <h2>指導者からのコメント</h2>
     <div class="card"><textarea id="coachComment" placeholder="指導者が選手へ返すコメント">${esc(m.coachComment)}</textarea></div>
-    <button class="btn sub block" id="shareMatch" style="margin-top:20px">📤 この試合の振り返りを監督に送る(LINE など)</button>
+    <button class="btn sub block" id="aiMatch" style="margin-top:20px">🤖 この試合の振り返りをAIに相談する</button>
+    <button class="btn sub block" id="shareMatch" style="margin-top:8px">📤 この試合の振り返りを監督に送る(LINE など)</button>
     <button class="btn danger block" id="delMatch" style="margin-top:28px">この試合記録を削除</button>`;
   bindGo();
   for (const key of ["nextFocus", "bodyNote", "coachComment"]) {
@@ -1774,6 +1886,7 @@ async function screenReview(mid) {
   };
   drawList();
   document.getElementById("focusTask").onclick = () => addTask(m.nextFocus || "");
+  document.getElementById("aiMatch").onclick = () => openAIPanel(m.playerId, "review", m.id);
   document.getElementById("shareMatch").onclick = async () => {
     const pl = await get("players", m.playerId), c = tallyKinds(m.markers), rate = pointRate(c);
     const fresh = await get("matches", m.id) || m;
