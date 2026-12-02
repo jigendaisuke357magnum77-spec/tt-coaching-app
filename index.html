@@ -160,6 +160,9 @@
     #clsBar .dimh { margin: 4px 0 2px; }
     #clsBar .btn { padding: 8px 10px; }
   }
+  .scc { display: inline-block; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 1px 6px; margin-left: 4px; border-radius: 6px; border: 1px solid currentColor; opacity: .85; }
+  .scc.end { background: var(--ink); color: var(--bg); border-color: var(--ink); opacity: 1; }
+  #fsBar .scc.end { background: #fff; color: #111; border-color: #fff; }
   .pitem { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
 </style>
 </head>
@@ -1009,14 +1012,14 @@ async function screenMatch(mid) {
     const list = bar.querySelector("#fsList");
     let selId = null;
     const drawList = () => {
-      const L = sortedMarks(), now = player.time();
+      const L = sortedMarks(), now = player.time(), rs = runningScores(m);
       list.innerHTML = `
         <div class="row" style="flex-wrap:wrap"><b style="white-space:nowrap;flex:1 0 auto">しるし一覧(${L.length})</b><button class="btn sub" id="fsUndo">↶ 最後の1つを取り消す</button><button class="btn" id="fsListClose">閉じる</button></div>
         <div class="muted" style="font-size:13px;color:#cbd5e1">▶ でそのポイント(前のしるし〜このしるし)を再生して止めます。行を押すと直せます。</div>
         <details id="fsBulk" ${undoMarks ? "open" : ""}><summary style="font-size:14px;color:#fda4af;margin-top:6px">しるしをまとめて削除</summary>${bulkHTML()}</details>
         ${L.map((k) => `<div class="fsrow ${selId === k.id ? "sel" : ""}" data-row="${k.id}">
           <button class="time" data-pp="${k.id}">▶ ${fmt(k.t)}</button>
-          <button class="grow" data-sel="${k.id}" style="background:none;border:0;color:#fff;text-align:left;padding:0">${kindBadge(markKind(k))}${esc(markLabel(k))}</button>
+          <button class="grow" data-sel="${k.id}" style="background:none;border:0;color:#fff;text-align:left;padding:0">${kindBadge(markKind(k))}${scoreChip(rs, k)} ${esc(markLabel(k))}</button>
           ${selId === k.id ? `<div style="width:100%" class="chips">
             ${KIND_KEYS.map((kk) => `<button class="chip ${markKind(k) === kk ? "on" : ""}" data-fk="${kk}">${KINDS[kk].icon} ${KINDS[kk].label}</button>`).join("")}
             <button class="chip" data-retime>時刻をいまの位置(${fmt(now)})にする</button>
@@ -1079,9 +1082,10 @@ async function screenMatch(mid) {
     bindBulk(bk, () => { editingMarker = null; drawMarkers(); });
     if (scoreMode(m) === "auto") drawScore(m, save);
     document.getElementById("tally").innerHTML = tallyHTML(tallyKinds(m.markers), scorePoints(m));
+    const rs = runningScores(m);
     document.getElementById("mlist").innerHTML = m.markers.length ? m.markers.map((k) => `
       <div class="marker" style="flex-wrap:wrap"><button class="time" data-t="${k.t}">▶ ${fmt(k.t)}</button>
-        <button class="grow" data-edit="${k.id}" style="background:none;border:0;padding:0;text-align:left;color:var(--ink)">${kindBadge(markKind(k))}${esc(markLabel(k))}${patternLabel(k) ? ` <span class="muted" style="font-size:13px">${esc(patternLabel(k))}</span>` : ""}
+        <button class="grow" data-edit="${k.id}" style="background:none;border:0;padding:0;text-align:left;color:var(--ink)">${kindBadge(markKind(k))}${scoreChip(rs, k)} ${esc(markLabel(k))}${patternLabel(k) ? ` <span class="muted" style="font-size:13px">${esc(patternLabel(k))}</span>` : ""}
           <br>${(k.tags || []).map((t) => `<span class="tag t">${esc(t)}</span>`).join("")}<span class="muted" style="font-size:12px">${editingMarker === k.id ? "" : "編集 ✎"}</span></button>
         <button class="chip" data-rm="${k.id}">削除</button>
         ${editingMarker === k.id ? `<div style="width:100%;margin-top:6px">
@@ -1746,6 +1750,24 @@ function gamesFromMarks(m) {
   }
   return { games, cur: decided ? null : { me, op }, w, l, need, decided, ignored, any: pts.length > 0 };
 }
+// しるし一覧に出す「その時点の点数」:しるしの id → 例「第1G 10-10」「第1G 13-11 取った」
+function runningScores(m) {
+  const need = Math.ceil((m.bestOf || 5) / 2), map = {};
+  const pts = (m.markers || []).filter((k) => markKind(k) !== "note").sort((a, b) => a.t - b.t);
+  let me = 0, op = 0, w = 0, l = 0, decided = false;
+  for (const k of pts) {
+    if (decided) { map[k.id] = { text: "試合終了後(数えない)", end: false }; continue; }
+    markKind(k) === "point" ? me++ : op++;
+    const g = w + l + 1;
+    if ((me >= 11 || op >= 11) && Math.abs(me - op) >= 2) {
+      map[k.id] = { text: `第${g}G ${me}-${op} ${me > op ? "取った" : "落とした"}`, end: true };
+      me > op ? w++ : l++; me = op = 0;
+      if (w === need || l === need) decided = true;
+    } else map[k.id] = { text: `第${g}G ${me}-${op}`, end: false };
+  }
+  return map;
+}
+const scoreChip = (rs, k) => { const r = rs[k.id]; return r ? `<span class="scc${r.end ? " end" : ""}">${esc(r.text)}</span>` : ""; };
 const hasPointMarks = (m) => (m.markers || []).some((k) => markKind(k) !== "note");
 function scoreMode(m) {
   if (m.scoreMode) return m.scoreMode;
@@ -1867,10 +1889,11 @@ async function screenReview(mid) {
     document.getElementById("tagFilter").innerHTML = m.markers.length ? [`<button class="chip ${filter ? "" : "on"}" data-f="">すべて</button>`,
       ...KIND_KEYS.filter((kk) => kindCount(kk)).map((kk) => `<button class="chip ${filter === "k:" + kk ? "on" : ""}" data-f="k:${kk}">${KINDS[kk].icon} ${KINDS[kk].label} ${kindCount(kk)}</button>`),
       ...used.map((t) => `<button class="chip ${filter === t ? "on" : ""}" data-f="${esc(t)}">#${esc(t)} ${m.markers.filter((k) => (k.tags || []).includes(t)).length}</button>`)].join("") : "";
+    const rs = runningScores(m);
     const list = !filter ? m.markers : filter.startsWith("k:") ? m.markers.filter((k) => markKind(k) === filter.slice(2)) : m.markers.filter((k) => (k.tags || []).includes(filter));
     document.getElementById("mlist").innerHTML = list.length ? list.map((k) => `
       <div class="marker"><button class="time" data-t="${k.t}">${fmt(k.t)}</button>
-      <span class="grow">${kindBadge(markKind(k))}${esc(markLabel(k))}${patternLabel(k) ? ` <span class="muted" style="font-size:13px">${esc(patternLabel(k))}</span>` : ""}${(k.tags || []).length ? "<br>" + k.tags.map((t) => `<span class="tag t">${esc(t)}</span>`).join("") : ""}</span>
+      <span class="grow">${kindBadge(markKind(k))}${scoreChip(rs, k)} ${esc(markLabel(k))}${patternLabel(k) ? ` <span class="muted" style="font-size:13px">${esc(patternLabel(k))}</span>` : ""}${(k.tags || []).length ? "<br>" + k.tags.map((t) => `<span class="tag t">${esc(t)}</span>`).join("") : ""}</span>
       <button class="chip" data-task="${esc(markLabel(k) || `${KINDS[markKind(k)].label}の場面(${fmt(k.t)})`)}">練習に追加</button></div>`).join("") : `<span class="muted">しるしはまだありません</span>`;
     document.querySelectorAll("#tagFilter [data-f]").forEach((b) => (b.onclick = () => { filter = b.dataset.f || null; drawList(); }));
     document.querySelectorAll("#mlist [data-t]").forEach((b) => (b.onclick = () => {
