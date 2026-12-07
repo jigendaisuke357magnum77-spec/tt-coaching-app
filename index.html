@@ -849,6 +849,7 @@ async function screenMatch(mid) {
         ${KIND_KEYS.map((kk) => `<button class="kbtn grow" data-kind="${kk}" style="background:${KINDS[kk].color}">${KINDS[kk].icon} ${KINDS[kk].label}</button>`).join("")}
       </div>
       <button class="btn sub block" id="fullBtn" style="margin-top:8px">⛶ 全画面でしるし</button>
+      <button class="btn sub block" id="tallyBtn" style="margin-top:8px">📝 1点ずつ記録(区切りの候補から得点・失点を付ける)</button>
       <button class="btn sub block" id="clsBtn" style="margin-top:8px">🎯 コース・回転を付ける(1ポイントずつ)</button>
       <div id="markForm" hidden>
         <label id="markAt"></label>
@@ -878,6 +879,7 @@ async function screenMatch(mid) {
     };
     document.getElementById("fullBtn").onclick = enterFull;
     document.getElementById("clsBtn").onclick = enterClassify;
+    document.getElementById("tallyBtn").onclick = enterTally;
     player.onReady(drawTimeline);
   }
   function markToast(t, kind) {
@@ -910,8 +912,8 @@ async function screenMatch(mid) {
   function playPoint(k) { const [a, b] = pointRange(k); playSegment(a, b); return [a, b]; }
   // ---- しるしのまとめて削除(種類ごと・すべて)。直後なら元に戻せる
   let undoMarks = null;
-  const BULK = [["all", "すべて"], ["point", "得点"], ["lost", "失点"], ["note", "その他"], ["auto", "自動検出の分"]];
-  const bulkTargets = (key) => m.markers.filter((k) => key === "all" || (key === "auto" ? k.text === "ラリー終わり(自動)" : markKind(k) === key));
+  const BULK = [["all", "すべて"], ["point", "得点"], ["lost", "失点"], ["note", "その他"], ["auto", "区切りの候補"]];
+  const bulkTargets = (key) => m.markers.filter((k) => key === "all" || (key === "auto" ? isCandidate(k) : markKind(k) === key));
   function bulkHTML() {
     const opts = BULK.map(([key, label]) => [key, label, bulkTargets(key).length]).filter(([, , n]) => n > 0);
     if (!opts.length && !undoMarks) return "";
@@ -931,6 +933,91 @@ async function screenMatch(mid) {
     if (u) u.onclick = async () => { m.markers = undoMarks; undoMarks = null; await save(); toast("元に戻しました"); after(); };
   }
   // ---- 全画面でしるし(動画の要素は動かさず CSS で全画面にする:YouTube の読み込み直しを防ぐ)
+  // ---- 1点ずつ記録モード:区切りの候補(音の自動検出・貼り付けた時刻)を1つずつ再生して、得点・失点・どの球で決まったかを付ける
+  function enterTally() {
+    const vw = document.getElementById("vwrap");
+    vw.classList.add("vfull"); document.body.classList.add("noscroll", "classify");
+    const bar = document.createElement("div"); bar.id = "clsBar"; document.body.appendChild(bar);
+    m.exportOpt ||= {};
+    // 対象:候補と、すでに得点・失点にしたしるし(戻って直せるように)
+    const list = () => [...m.markers].filter((k) => isCandidate(k) || markKind(k) !== "note").sort((a, b) => a.t - b.t);
+    let i = 0, shot = "";
+    const exit = () => { stopSegment(); bar.remove(); vw.classList.remove("vfull"); document.body.classList.remove("noscroll", "classify"); drawMarkers(); };
+    const range = (L, j) => [j > 0 ? L[j - 1].t : Math.max(0, L[j].t - 20), L[j].t + 1];
+    const play = (L, j) => { const [a, b] = range(L, j); playSegment(a, b); };
+    const go = (j, autoplay = true) => { const L = list(); if (!L.length) return drawImport(); i = Math.max(0, Math.min(L.length - 1, j)); shot = L[i].shot || ""; draw(); if (autoplay) play(L, i); };
+    const finish = () => { const L = list(), left = L.filter(isCandidate).length; toast(left ? `候補が ${left} 個残っています` : "すべての候補に付けました"); exit(); };
+    // 候補がないとき:時刻の一覧を貼り付けて取り込む
+    function drawImport(extra) {
+      bar.innerHTML = `
+        <div class="row"><button class="btn sub" id="tExit">× 終了</button><b class="grow" style="text-align:center">区切りの候補を取り込む</b></div>
+        <div style="font-size:13px;color:#cbd5e1;margin-top:8px">${extra || "ポイントが終わった時刻の一覧を貼り付けてください(Gemini などの結果)。各行の最初の時刻を、ポイントの終わりとして取り込みます。音の自動検出(テスト版)の結果も候補になります。"}</div>
+        <textarea id="tPaste" rows="6" placeholder="0:18&#10;0:41&#10;1:05" style="width:100%;margin-top:8px;font-size:15px"></textarea>
+        <div class="row" style="margin-top:8px"><button class="btn grow" id="tImport">取り込む</button>${list().length ? `<button class="btn sub grow" id="tBack">記録に戻る</button>` : ""}</div>`;
+      bar.querySelector("#tExit").onclick = exit;
+      const bk = bar.querySelector("#tBack"); if (bk) bk.onclick = () => go(i);
+      bar.querySelector("#tImport").onclick = async () => {
+        const ts = parseTimeList(bar.querySelector("#tPaste").value);
+        if (!ts.length) return toast("時刻が見つかりませんでした(例 0:18)");
+        const near = (t) => m.markers.some((k) => Math.abs(k.t - t) < 0.5);
+        let n = 0;
+        for (const t of ts) if (!near(t)) { m.markers.push({ id: uid(), t, kind: "note", text: "ラリー終わり(候補)", tags: [], c: Date.now() }); n++; }
+        m.markers.sort((a, b) => a.t - b.t); await save();
+        toast(`${n} 個の候補を取り込みました${ts.length - n ? `(すでにある ${ts.length - n} 個は飛ばしました)` : ""}`);
+        const L = list(); go(Math.max(0, L.findIndex(isCandidate)));
+      };
+    }
+    function draw() {
+      const L = list(), k = L[i], st = stateBefore(m, k.t, m.exportOpt.firstServe || "me");
+      const cand = isCandidate(k), left = L.filter(isCandidate).length;
+      const done = cand ? "" : markKind(k);
+      bar.innerHTML = `
+        <div class="row"><button class="btn sub" id="tExit">× 終了</button>
+          <b class="grow" style="text-align:center">${i + 1} / ${L.length} <span style="font-size:13px">${fmt(k.t)}</span> ${cand ? `<span class="kb" style="background:#64748b">候補</span>` : kindBadge(done)}</b>
+          <span style="font-size:12px;color:#cbd5e1">残り ${left}</span></div>
+        <div class="row" style="margin-top:6px;font-size:15px">
+          <span class="grow">${st.decided ? "試合終了" : `第${st.g}G <b>${st.me}-${st.op}</b>(ゲーム ${st.w}-${st.l})`}</span>
+          ${st.decided ? "" : `<span>サーブ:<b>${st.srv === "me" ? "自分" : "相手"}</b></span>`}</div>
+        <div class="dimh">第1ゲームの最初のサーブ</div>
+        <div class="chips" style="margin:0">${[["me", "自分"], ["opp", "相手"]].map(([v, l]) => `<button class="chip ${(m.exportOpt.firstServe || "me") === v ? "on" : ""}" data-fs="${v}">${l}</button>`).join("")}</div>
+        <div class="dimh">どの球で決まったか(わからなければ空けたまま)</div>
+        <div class="chips" style="margin:0">${PT_DIMS[0][2].map(([v, l]) => `<button class="chip ${shot === v ? "on" : ""}" data-shot="${v}">${l}</button>`).join("")}</div>
+        <div class="row" style="margin-top:12px">
+          <button class="kbtn grow" data-tk="point" style="background:${KINDS.point.color};${done === "point" ? "outline:3px solid #fff" : ""}">${KINDS.point.icon} 得点</button>
+          <button class="kbtn grow" data-tk="lost" style="background:${KINDS.lost.color};${done === "lost" ? "outline:3px solid #fff" : ""}">${KINDS.lost.icon} 失点</button></div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn sub grow" id="tPrev">◀ 前</button>
+          <button class="btn sub grow" id="tAgain">↻ もう一度</button>
+          <button class="btn sub grow" id="tSkip">${cand ? "ポイントではない(消す)" : "次へ ▶"}</button></div>
+        <div class="row" style="margin-top:8px"><button class="btn sub grow" id="tAdd">＋ 候補を貼り付けて足す</button></div>
+        <div style="font-size:12px;color:#cbd5e1;margin-top:6px">前の区切り〜この区切りを再生して止まります。得点・失点を押すと次へ進みます。点数とサーブは、最初のサーブと得点・失点から計算しています。</div>`;
+      bar.querySelector("#tExit").onclick = exit;
+      bar.querySelectorAll("[data-fs]").forEach((b) => (b.onclick = async () => { m.exportOpt.firstServe = b.dataset.fs; await save(); draw(); }));
+      bar.querySelectorAll("[data-shot]").forEach((b) => (b.onclick = async () => {
+        shot = shot === b.dataset.shot ? "" : b.dataset.shot;
+        if (!cand) { k.shot = shot; await save(); }
+        draw();
+      }));
+      bar.querySelectorAll("[data-tk]").forEach((b) => (b.onclick = async () => {
+        k.kind = b.dataset.tk; k.shot = shot;
+        if (cand) k.text = "";
+        await save();
+        toast(`${fmt(k.t)} ${KINDS[k.kind].label}`);
+        i + 1 < list().length ? go(i + 1) : finish();
+      }));
+      bar.querySelector("#tPrev").onclick = () => go(i - 1);
+      bar.querySelector("#tAgain").onclick = () => play(L, i);
+      bar.querySelector("#tSkip").onclick = async () => {
+        if (!cand) return i + 1 < L.length ? go(i + 1) : finish();
+        m.markers = m.markers.filter((x) => x !== k); await save();
+        list().length ? go(Math.min(i, list().length - 1)) : drawImport();
+      };
+      bar.querySelector("#tAdd").onclick = () => drawImport("足したい区切りの時刻を貼り付けてください。各行の最初の時刻を取り込みます。");
+    }
+    const L0 = list();
+    if (!L0.filter(isCandidate).length) return drawImport(L0.length ? "まだ得点・失点にしていない候補はありません。候補を足すときは、ポイントが終わった時刻の一覧を貼り付けてください。" : undefined);
+    go(L0.findIndex(isCandidate));
+  }
   // ---- 振り分けモード:得点・失点のしるしを1ポイントずつ再生して、どの球・コース・長さ・回転を付ける
   function enterClassify() {
     const pts = () => [...m.markers].filter((k) => markKind(k) !== "note").sort((a, b) => a.t - b.t);
@@ -1749,6 +1836,33 @@ function gamesFromMarks(m) {
     }
   }
   return { games, cur: decided ? null : { me, op }, w, l, need, decided, ignored, any: pts.length > 0 };
+}
+// ラリーの区切りの候補(音の自動検出・貼り付けた時刻の一覧)。1点ずつ記録モードで得点・失点に変える
+const isCandidate = (k) => markKind(k) === "note" && /^ラリー終わり/.test(k.text || "");
+// 時刻の一覧(例「0:12」「1:02:03」)を秒にする。各行の最初の時刻を使う
+function parseTimeList(text) {
+  const out = [];
+  for (const line of String(text).split(/\n/)) {
+    const mt = line.match(/(\d{1,2}:)?\d{1,2}:\d{2}(\.\d+)?/);
+    if (!mt) continue;
+    const sec = mt[0].split(":").reduce((a, v) => a * 60 + parseFloat(v), 0);
+    if (isFinite(sec)) out.push(sec);
+  }
+  return out;
+}
+// 時刻 t の直前までの得点・失点から、次のポイントの点数とサーブ権を出す(2本交代、10-10 からは1本交代、ゲームごとに最初のサーブを交代)
+function stateBefore(m, t, firstServe) {
+  const need = Math.ceil((m.bestOf || 5) / 2);
+  const pts = (m.markers || []).filter((k) => markKind(k) !== "note" && k.t < t).sort((a, b) => a.t - b.t);
+  let me = 0, op = 0, w = 0, l = 0, g = 0, decided = false;
+  for (const k of pts) {
+    if (decided) break;
+    markKind(k) === "point" ? me++ : op++;
+    if ((me >= 11 || op >= 11) && Math.abs(me - op) >= 2) { me > op ? w++ : l++; me = op = 0; g++; if (w === need || l === need) decided = true; }
+  }
+  const first = (g % 2 === 0) === (firstServe !== "opp") ? "me" : "opp";
+  const p = me + op, idx = p < 20 ? Math.floor(p / 2) % 2 : p % 2;
+  return { g: g + 1, me, op, w, l, decided, srv: idx === 0 ? first : first === "me" ? "opp" : "me" };
 }
 // しるし一覧に出す「その時点の点数」:しるしの id → 例「第1G 10-10」「第1G 13-11 取った」
 function runningScores(m) {
