@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1673A8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>ノビシロチェッカー</title>
+<meta name="apple-mobile-web-app-title" content="ノビシロチェッカー">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+  :root {
+    --bg: #f6f7f8; --card: #ffffff; --ink: #1f2933; --muted: #6b7680;
+    --line: #e1e5e8; --accent: #1673A8; --accent-ink: #ffffff;
+    --mark: #e11d48; --ok: #15803d; --warn: #b45309; --chip: #eaf3f7;
+    --s1: #1673A8; --s2: #e11d48; --s3: #15803d; --s4: #b45309;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111518; --card: #1b2125; --ink: #e8ecef; --muted: #98a3ab;
+      --line: #2c353b; --accent: #5cc8e0; --accent-ink: #06222e;
+      --mark: #fb7185; --ok: #4ade80; --warn: #fbbf24; --chip: #1f2d33;
+      --s1: #5cc8e0; --s2: #fb7185; --s3: #4ade80; --s4: #fbbf24;
+    }
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  html { scroll-padding-top: 64px; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    font-size: 16px; line-height: 1.5; -webkit-text-size-adjust: 100%; }
+  header { position: sticky; top: 0; z-index: 5; background: linear-gradient(135deg, #2bb3c6, #1673A8); color: #fff;
+    padding: calc(10px + env(safe-area-inset-top)) 16px 10px; display: flex; align-items: center; gap: 8px; }
+  header img { width: 30px; height: 30px; border-radius: 8px; box-shadow: 0 0 0 1px rgba(255,255,255,.35); }
+  header h1 { font-size: 17px; margin: 0; flex: 1; }
+  header a { color: #fff; font-size: 14px; text-decoration: none; opacity: .9; }
+  main { padding: 12px 16px calc(40px + env(safe-area-inset-bottom)); max-width: 760px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  h3 { font-size: 15px; margin: 16px 0 6px; color: var(--muted); }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  ul.tips { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 10px 0 4px; }
+  input, select, textarea { width: 100%; font: inherit; font-size: 16px; color: var(--ink); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; }
+  textarea { min-height: 220px; font-size: 14px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; cursor: pointer; }
+  .btn { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 10px; padding: 11px 16px; font-weight: 600; min-height: 44px; }
+  .btn.sub { background: var(--chip); color: var(--ink); }
+  .btn.block { width: 100%; margin-top: 14px; }
+  .btn:disabled { opacity: .5; }
+  .pick { display: block; text-align: center; border: 2px dashed var(--line); border-radius: 12px; padding: 22px; color: var(--accent); font-weight: 600; cursor: pointer; }
+  .pick input { display: none; }
+  .stage { position: relative; width: 100%; background: #000; border-radius: 10px; overflow: hidden; }
+  .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .stage canvas { pointer-events: none; }
+  .stage.bones video { opacity: 0; }
+  .bar { height: 8px; background: var(--chip); border-radius: 4px; overflow: hidden; margin-top: 8px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .note { border-left: 4px solid var(--warn); padding: 8px 12px; background: var(--chip); border-radius: 6px; font-size: 14px; margin: 8px 0; }
+  .note.risk { border-color: var(--mark); }
+  .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi { background: var(--bg); border-radius: 10px; padding: 10px; }
+  .kpi b { display: block; font-size: 24px; line-height: 1.2; }
+  .kpi span { font-size: 13px; color: var(--muted); }
+  .tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--chip); }
+  .tag.注意, .tag.要確認, .tag.順序の乱れあり { background: var(--warn); color: #fff; }
+  .tag.危険 { background: var(--mark); color: #fff; }
+  .tag.正常, .tag.順序どおり { background: var(--ok); color: #fff; }
+  .chart { width: 100%; height: 150px; display: block; touch-action: pan-y; }
+  .legend { font-size: 13px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; }
+  #view3d { width: 100%; height: 300px; display: block; background: var(--bg); border-radius: 10px; touch-action: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  td:first-child { width: 46%; }
+  td.v { text-align: right; }
+  .chain { margin: 8px 0 14px; }
+  .chain .ln { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; margin: 3px 0; }
+  .chain .tr { position: relative; height: 14px; background: var(--bg); border-radius: 7px; }
+  .chain .tr i { position: absolute; top: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); margin-left: -5px; }
+  .chain .tr b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--mark); }
+  .hidden { display: none; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 600px) { table { font-size: 13px; } }
+</style>
+</head>
+<body>
+<header>
+  <img src="icon.svg" alt="">
+  <h1>ノビシロチェッカー <span style="font-weight:400;font-size:13px">試作版</span></h1>
+  <a href="../">ノートへ</a>
+</header>
+<main>
+  <section class="card" id="intro">
+    <h2>練習動画から、フォームの動きを数値にします</h2>
+    <p class="muted">関節の角度、体の回転の順番(運動連鎖)、重心の動き、関節の急停止などを、動画の骨格から推定します。動画はこの端末の中だけで処理し、どこにも送りません。</p>
+    <h3>うまく測るための撮り方</h3>
+    <ul class="tips">
+      <li>三脚などでカメラを固定し、頭から足先まで全身を入れる</li>
+      <li>プレイヤーの斜め後方30〜45度から撮る</li>
+      <li><b>60fps以上</b>で撮る(iPhone は 設定 → カメラ → ビデオ撮影 で変更、スロー撮影なら120/240fps)。30fpsだと関節の急停止は判定できません</li>
+      <li>10秒前後の短い場面にしぼる</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>1. 動画を選ぶ</h2>
+    <label class="pick" id="pickLabel">動画を選ぶ<input type="file" id="file" accept="video/*"></label>
+    <div id="stageWrap" class="hidden">
+      <div class="stage" id="stage"><video id="video" playsinline muted controls preload="auto"></video><canvas id="overlay"></canvas></div>
+      <p class="muted" id="vinfo"></p>
+    </div>
+  </section>
+
+  <section class="card hidden" id="settings">
+    <h2>2. 設定</h2>
+    <div class="grid2">
+      <div><label for="hand">利き手</label><select id="hand"><option value="right">右</option><option value="left">左</option></select></div>
+      <div><label for="fpsSel">フレームレート</label><select id="fpsSel"><option value="auto">自動</option><option>30</option><option>60</option><option>120</option><option>240</option></select></div>
+      <div><label for="t0">解析の開始(秒)</label><input id="t0" type="number" step="0.1" min="0" inputmode="decimal"></div>
+      <div><label for="t1">解析の終了(秒)</label><input id="t1" type="number" step="0.1" min="0" inputmode="decimal"></div>
+      <div><label for="model">骨格推定の精度</label><select id="model"><option value="full">標準(はやい)</option><option value="heavy">高精度(おそい)</option></select></div>
+      <div><label for="mass">体重(kg・任意)</label><input id="mass" type="number" step="1" min="20" max="200" inputmode="numeric" placeholder="床反力のN換算に使う"></div>
+    </div>
+    <div class="row" style="margin-top:8px"><button class="btn sub" id="setT0">今の位置を開始に</button><button class="btn sub" id="setT1">今の位置を終了に</button></div>
+    <p class="muted" id="rangeInfo"></p>
+    <button class="btn block" id="run">解析する</button>
+    <div id="prog" class="hidden"><div class="bar"><i id="progBar"></i></div><p class="muted" id="progText"></p></div>
+  </section>
+
+  <section id="results" class="hidden">
+    <div class="card">
+      <h2>3. 結果</h2>
+      <div id="warnings"></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn sub" id="toggleBones">骨格だけ表示</button>
+        <button class="btn sub" id="toggleTrail">重心の軌跡: 表示中</button>
+      </div>
+      <p class="muted">上の動画を再生すると、骨格と重心の軌跡が重なります。赤い関節は急停止を検出した場面です。</p>
+    </div>
+
+    <div class="card">
+      <h2>3Dの骨格</h2>
+      <canvas id="view3d"></canvas>
+      <p class="muted">指でなぞると向きを変えられます。動画の再生位置に合わせて動きます。腰の中心を原点にした推定値です。</p>
+    </div>
+
+    <div class="card">
+      <h2>動きのグラフ</h2>
+      <p class="muted">グラフをタップすると、動画がその場面に移ります。縦の帯は検出したスイングです。</p>
+      <div id="charts"></div>
+    </div>
+
+    <div class="card">
+      <h2>運動連鎖(スイングごと)</h2>
+      <p class="muted">骨盤 → 体幹 → 肘 → 手首 の順に速さのピークが来るのが理想とされます。赤い線がインパクト(手首が最も速い瞬間)です。</p>
+      <div id="chains"></div>
+    </div>
+
+    <div class="card">
+      <h2>すべての数値</h2>
+      <div id="summary"></div>
+    </div>
+
+    <div class="card">
+      <h2>AIに相談する</h2>
+      <p class="muted">数値をもとにした相談文を作ります。コピーして、ふだん使っているAIに貼ってください。アプリから送信はしません。</p>
+      <div class="grid2">
+        <div><label for="tech">技術</label><select id="tech"><option>フォアハンドドライブ</option><option>バックハンドドライブ</option><option>フォアハンドロング</option><option>バックハンドショート</option><option>サーブ</option><option>レシーブ</option><option>フットワーク練習</option></select></div>
+        <div><label for="level">レベル</label><select id="level"><option>初心者</option><option selected>中級者</option><option>上級者</option></select></div>
+      </div>
+      <label for="noteMemo">ノビシロノートのメモ(任意)</label>
+      <input id="noteMemo" placeholder="例: 試合でドライブがオーバーしやすい">
+      <textarea id="prompt" readonly></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="copy">コピー</button>
+        <a href="https://gemini.google.com/app" target="_blank" rel="noopener">Gemini</a>
+        <a href="https://claude.ai/new" target="_blank" rel="noopener">Claude</a>
+        <a href="https://chatgpt.com/" target="_blank" rel="noopener">ChatGPT</a>
+      </div>
+      <p class="muted" id="copyMsg"></p>
+    </div>
+
+    <div class="card">
+      <h2>データの保存</h2>
+      <div class="row"><button class="btn sub" id="dlCsv">時系列をCSVで保存</button><button class="btn sub" id="dlJson">骨格データを保存</button></div>
+    </div>
+
+    <div class="card">
+      <h2>この結果の見方の注意</h2>
+      <ul class="tips">
+        <li>すべて1台のカメラからの推定値です。絶対値より、過去の自分との比較や傾向を見るのに向いています。</li>
+        <li>「注意」「危険」の判定の基準は仮の値で、医学的な検証を受けていません。</li>
+        <li>体に痛みや違和感があるときは無理をせず、医療の専門家に相談してください。</li>
+        <li>肩甲骨の動き(立甲)は測れないため、肩のすくみ具合で代わりに見ています。</li>
+        <li id="grfNotes"></li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script src="biomech.js"></script>
+<script type="module">
+{
+const MP_VER = "1.3.0";
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
+const MODEL_URL = (kind) =>
+  `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${kind}/float16/latest/pose_landmarker_${kind}.task`;
+const B = window.Biomech;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+const video = $("video"), overlay = $("overlay"), stage = $("stage");
+let fileName = "", detectedFps = null, result = null, showTrail = true;
+let mp = null, landmarker = null, landmarkerKind = null, tsBase = 0;
+
+// 設定は端末に覚えておく(なくても動く)
+const PREF_KEYS = ["hand", "fpsSel", "model", "mass", "tech", "level"];
+try { const p = JSON.parse(localStorage.getItem("checkerPrefs") || "{}"); for (const k of PREF_KEYS) if (p[k] != null) $(k).value = p[k]; } catch {}
+const savePrefs = () => { try { localStorage.setItem("checkerPrefs", JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, $(k).value])))); } catch {} };
+PREF_KEYS.forEach((k) => $(k).addEventListener("change", () => { savePrefs(); if (result) buildPrompt(); }));
+$("noteMemo").addEventListener("input", () => result && buildPrompt());
+
+// ------------------------------------------------------------------
+// 動画の読み込みとフレームレートの検出
+// ------------------------------------------------------------------
+$("file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  fileName = f.name;
+  result = null;
+  $("results").classList.add("hidden");
+  video.src = URL.createObjectURL(f);
+  await new Promise((r) => video.addEventListener("loadedmetadata", r, { once: true }));
+  stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  $("stageWrap").classList.remove("hidden");
+  $("settings").classList.remove("hidden");
+  $("pickLabel").firstChild.textContent = "別の動画を選ぶ";
+  $("t0").value = 0;
+  $("t1").value = Math.min(video.duration, 10).toFixed(1);
+  $("vinfo").textContent = `${video.videoWidth}×${video.videoHeight}、${video.duration.toFixed(1)}秒。フレームレートを調べています…`;
+  detectedFps = await detectFps();
+  $("vinfo").textContent = `${video.videoWidth}×${video.videoHeight}、${video.duration.toFixed(1)}秒、` +
+    (detectedFps ? `約${detectedFps}fps(自動検出)` : "フレームレートは自動検出できませんでした(設定で選んでください)");
+  updateRange();
+});
+
+function snapFps(f) {
+  const c = [24, 25, 30, 48, 50, 60, 90, 100, 120, 240];
+  return c.reduce((b, x) => (Math.abs(x - f) < Math.abs(b - f) ? x : b), c[0]);
+}
+async function detectFps() {
+  if (!("requestVideoFrameCallback" in HTMLVideoElement.prototype)) return null;
+  const times = [];
+  try {
+    video.currentTime = 0;
+    await new Promise((r) => video.addEventListener("seeked", r, { once: true }));
+    const done = new Promise((resolve) => {
+      const tick = (_, m) => { times.push(m.mediaTime); if (times.length < 30) video.requestVideoFrameCallback(tick); else resolve(); };
+      video.requestVideoFrameCallback(tick);
+      setTimeout(resolve, 1500);
+    });
+    await video.play();
+    await done;
+  } catch { /* 再生が許可されない環境 */ }
+  video.pause();
+  video.currentTime = 0;
+  const d = times.slice(1).map((t, i) => t - times[i]).filter((x) => x > 0.001);
+  if (d.length < 5) return null;
+  d.sort((a, b) => a - b);
+  return snapFps(1 / d[Math.floor(d.length / 2)]);
+}
+
+const analysisFps = () => ($("fpsSel").value === "auto" ? detectedFps || 30 : +$("fpsSel").value);
+function updateRange() {
+  const t0 = +$("t0").value, t1 = +$("t1").value, fps = analysisFps();
+  const n = Math.max(0, Math.round((t1 - t0) * fps));
+  $("rangeInfo").textContent = `${(t1 - t0).toFixed(1)}秒 × ${fps}fps = ${n}コマを解析します。` + (n > 2400 ? "コマ数が多いと時間がかかります。範囲を短くするのがおすすめです。" : "");
+}
+["t0", "t1", "fpsSel"].forEach((k) => $(k).addEventListener("input", updateRange));
+$("setT0").addEventListener("click", () => { $("t0").value = video.currentTime.toFixed(2); updateRange(); });
+$("setT1").addEventListener("click", () => { $("t1").value = video.currentTime.toFixed(2); updateRange(); });
+
+// ------------------------------------------------------------------
+// 骨格推定(MediaPipe PoseLandmarker)。1コマずつ動画を送って推定する
+// ------------------------------------------------------------------
+async function getLandmarker(kind) {
+  if (landmarker && landmarkerKind === kind) return landmarker;
+  progress(0, "骨格推定のモデルを読み込んでいます(初回は数十秒かかります)…");
+  if (!mp) mp = await import(`${MP_BASE}/vision_bundle.mjs`);
+  const fileset = await mp.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+  const opts = (delegate) => ({ baseOptions: { modelAssetPath: MODEL_URL(kind), delegate }, runningMode: "VIDEO", numPoses: 2,
+    minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
+  try { landmarker = await mp.PoseLandmarker.createFromOptions(fileset, opts("GPU")); }
+  catch { landmarker = await mp.PoseLandmarker.createFromOptions(fileset, opts("CPU")); }
+  landmarkerKind = kind;
+  return landmarker;
+}
+
+function seekTo(t) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    // seeked の時点で、そのコマは読み取れる状態になっている
+    video.addEventListener("seeked", finish, { once: true });
+    video.currentTime = t;
+    setTimeout(finish, 3000);
+  });
+}
+
+// 対戦相手などが映っていても、画面で最も大きく映る人を選ぶ
+function pickLargest(res) {
+  let best = -1, area = -1;
+  res.landmarks.forEach((lms, i) => {
+    const xs = lms.map((p) => p.x), ys = lms.map((p) => p.y);
+    const a = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+    if (a > area) { area = a; best = i; }
+  });
+  return best;
+}
+
+let cancelRun = false;
+$("run").addEventListener("click", async () => {
+  if ($("run").dataset.busy) { cancelRun = true; return; }
+  const t0 = Math.max(0, +$("t0").value), t1 = Math.min(video.duration, +$("t1").value);
+  const fps = analysisFps(), n = Math.round((t1 - t0) * fps);
+  if (!(n >= 10)) { progress(0, "解析する範囲が短すぎます。開始と終了を確かめてください。"); $("prog").classList.remove("hidden"); return; }
+  $("prog").classList.remove("hidden");
+  $("run").dataset.busy = "1"; $("run").textContent = "中止する"; cancelRun = false;
+  video.pause();
+  try {
+    const lm = await getLandmarker($("model").value);
+    const W = video.videoWidth, H = video.videoHeight;
+    const NAN = () => Array.from({ length: 33 }, () => [NaN, NaN, NaN, NaN]);
+    const img = [], wld = [];
+    const started = performance.now();
+    for (let i = 0; i < n; i++) {
+      if (cancelRun) throw new Error("中止しました。");
+      await seekTo(t0 + i / fps);
+      tsBase += 1000 / fps;
+      const res = lm.detectForVideo(video, tsBase);
+      const k = res.landmarks.length ? pickLargest(res) : -1;
+      if (k < 0) { img.push(NAN()); wld.push(NAN()); }
+      else {
+        img.push(res.landmarks[k].map((p) => [p.x * W, p.y * H, p.z * W, p.visibility ?? 1]));
+        wld.push(res.worldLandmarks[k].map((p) => [p.x, p.y, p.z, p.visibility ?? 1]));
+      }
+      drawSkeleton2d(img[i], null, false);
+      if (i % 3 === 0 || i === n - 1) {
+        const el = (performance.now() - started) / 1000, rest = (el / (i + 1)) * (n - i - 1);
+        progress((i + 1) / n, `骨格を推定しています ${i + 1} / ${n}コマ(残り約${Math.ceil(rest)}秒)`);
+      }
+    }
+    progress(1, "数値を計算しています…");
+    await new Promise((r) => setTimeout(r, 30));
+    finishAnalysis(img, wld, fps, t0);
+    progress(1, `解析が終わりました(${n}コマ、${((performance.now() - started) / 1000).toFixed(0)}秒)。`);
+  } catch (err) {
+    progress(0, (err && err.message) || "解析できませんでした。");
+  } finally {
+    delete $("run").dataset.busy; $("run").textContent = "解析する";
+  }
+});
+function finishAnalysis(img, wld, fps, t0) {
+  const mass = +$("mass").value || null;
+  const bio = B.analyzeBiomech(img, wld, fps, { hand: $("hand").value, bodyMassKg: mass });
+  const px = B.interpolateNans(img.map((f) => f.map((p) => (p[3] >= 0.3 ? [p[0], p[1]] : [NaN, NaN]))));
+  result = { bio, img, wld, fps, t0, n: img.length, px, comPx: B.estimateCom(px.map((f) => f.map((p) => [p[0], p[1], 0]))) };
+  showResults();
+}
+function progress(f, text) { $("progBar").style.width = `${Math.round(f * 100)}%`; $("progText").textContent = text; }
+
+// ------------------------------------------------------------------
+// 動画への重ね描き
+// ------------------------------------------------------------------
+const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [27, 31], [24, 26], [26, 28], [28, 32], [15, 19], [16, 20], [7, 8]];
+const STOP_JOINTS = { 右肩: 12, 右肘: 14, 右膝: 26, 左肩: 11, 左肘: 13, 左膝: 25 };
+function fitCanvas(c) {
+  const r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * d) || c.height !== Math.round(r.height * d)) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); }
+  const g = c.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0);
+  return { g, w: r.width, h: r.height };
+}
+function drawSkeleton2d(frame, frameIdx, withExtras) {
+  const { g, w, h } = fitCanvas(overlay);
+  g.clearRect(0, 0, w, h);
+  if (!frame) return;
+  const sx = w / video.videoWidth, sy = h / video.videoHeight;
+  const P = (j) => [frame[j][0] * sx, frame[j][1] * sy];
+  const ok = (j) => Number.isFinite(frame[j][0]);
+  const hot = new Set();
+  if (withExtras && result) {
+    const t = frameIdx / result.fps;
+    for (const ev of result.bio.abrupt_stops) if (Math.abs(ev.time_s - t) < 0.12) hot.add(STOP_JOINTS[ev.joint]);
+    if (showTrail) {
+      const from = Math.max(0, frameIdx - Math.round(1.5 * result.fps));
+      g.strokeStyle = "#FFE08A"; g.lineWidth = 3; g.beginPath();
+      for (let i = from; i <= frameIdx; i++) { const c = result.comPx[i]; i === from ? g.moveTo(c[0] * sx, c[1] * sy) : g.lineTo(c[0] * sx, c[1] * sy); }
+      g.stroke();
+      const c = result.comPx[frameIdx]; g.fillStyle = "#FFD54A"; g.beginPath(); g.arc(c[0] * sx, c[1] * sy, 6, 0, 7); g.fill();
+    }
+  }
+  g.lineWidth = 3; g.strokeStyle = "rgba(255,255,255,.9)";
+  for (const [a, b] of BONES) if (ok(a) && ok(b)) { g.beginPath(); g.moveTo(...P(a)); g.lineTo(...P(b)); g.stroke(); }
+  for (const j of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
+    if (!ok(j)) continue;
+    g.fillStyle = hot.has(j) ? "#e11d48" : "#5cc8e0";
+    g.beginPath(); g.arc(...P(j), hot.has(j) ? 9 : 4.5, 0, 7); g.fill();
+  }
+}
+const frameAt = (time) => (result ? Math.max(0, Math.min(result.n - 1, Math.round((time - result.t0) * result.fps))) : 0);
+function renderAt() {
+  if (!result) return;
+  const inRange = video.currentTime >= result.t0 - 0.05 && video.currentTime <= result.t0 + result.n / result.fps + 0.05;
+  const k = frameAt(video.currentTime);
+  drawSkeleton2d(inRange ? result.px[k] : null, k, true);
+  draw3d(k);
+  drawCharts(k);
+}
+(function loop() { if (result && !video.paused) renderAt(); requestAnimationFrame(loop); })();
+video.addEventListener("seeked", () => { if (result && !$("run").dataset.busy) renderAt(); });
+$("toggleBones").addEventListener("click", () => {
+  const on = stage.classList.toggle("bones");
+  $("toggleBones").textContent = on ? "動画も表示" : "骨格だけ表示";
+});
+$("toggleTrail").addEventListener("click", () => { showTrail = !showTrail; $("toggleTrail").textContent = `重心の軌跡: ${showTrail ? "表示中" : "非表示"}`; renderAt(); });
+
+// ------------------------------------------------------------------
+// 3Dの骨格(なぞって回転)
+// ------------------------------------------------------------------
+const view3d = $("view3d");
+let yaw = 0.6, pitch = 0.25, drag = null;
+view3d.addEventListener("pointerdown", (e) => { drag = [e.clientX, e.clientY, yaw, pitch]; view3d.setPointerCapture(e.pointerId); });
+view3d.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  yaw = drag[2] + (e.clientX - drag[0]) * 0.01;
+  pitch = Math.max(-1.2, Math.min(1.2, drag[3] + (e.clientY - drag[1]) * 0.01));
+  draw3d(frameAt(video.currentTime));
+});
+view3d.addEventListener("pointerup", () => (drag = null));
+function draw3d(k) {
+  if (!result) return;
+  const { g, w, h } = fitCanvas(view3d);
+  g.clearRect(0, 0, w, h);
+  const P = result.bio.pos[k], hip = [0, 1, 2].map((i) => 0.5 * (P[23][i] + P[24][i]));
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const s = Math.min(w, h) * 0.42;
+  const proj = (p) => {
+    const x = p[0] - hip[0], y = p[1] - hip[1], z = p[2] - hip[2];
+    const x1 = cy * x + sy * z, z1 = -sy * x + cy * z;
+    const y1 = cp * y - sp * z1, z2 = sp * y + cp * z1;
+    return [w / 2 + x1 * s, h * 0.42 + y1 * s, z2];
+  };
+  // 床(足元の高さに格子)
+  const foot = Math.max(P[27][1], P[28][1], P[31][1], P[32][1]) - hip[1];
+  g.strokeStyle = css("--line"); g.lineWidth = 1;
+  for (let i = -4; i <= 4; i++) {
+    const a = proj([hip[0] + i * 0.25, hip[1] + foot, hip[2] - 1]), b = proj([hip[0] + i * 0.25, hip[1] + foot, hip[2] + 1]);
+    const c = proj([hip[0] - 1, hip[1] + foot, hip[2] + i * 0.25]), d = proj([hip[0] + 1, hip[1] + foot, hip[2] + i * 0.25]);
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.moveTo(c[0], c[1]); g.lineTo(d[0], d[1]); g.stroke();
+  }
+  const segs = BONES.map(([a, b]) => { const pa = proj(P[a]), pb = proj(P[b]); return [pa, pb, (pa[2] + pb[2]) / 2, a, b]; }).sort((u, v) => v[2] - u[2]);
+  const handSide = result.bio.hand === "right" ? [12, 14, 16, 20] : [11, 13, 15, 19];
+  g.lineCap = "round";
+  for (const [pa, pb, , a, b] of segs) {
+    g.strokeStyle = handSide.includes(a) && handSide.includes(b) ? css("--s2") : css("--s1");
+    g.lineWidth = 6; g.beginPath(); g.moveTo(pa[0], pa[1]); g.lineTo(pb[0], pb[1]); g.stroke();
+  }
+  const head = proj([0, 1, 2].map((i) => 0.5 * (P[7][i] + P[8][i])));
+  g.fillStyle = css("--s1"); g.beginPath(); g.arc(head[0], head[1], 0.06 * s, 0, 7); g.fill();
+  const com = proj(result.bio.com[k]); g.fillStyle = "#FFD54A"; g.beginPath(); g.arc(com[0], com[1], 7, 0, 7); g.fill();
+}
+
+// ------------------------------------------------------------------
+// グラフ
+// ------------------------------------------------------------------
+let chartDefs = [];
+function setupCharts() {
+  const S = result.bio.signals, side = result.bio.hand;
+  chartDefs = [
+    { title: "手首の速さ", unit: "m/s", series: [{ y: S.wrist_speed, c: "--s1", n: "手首" }] },
+    { title: "関節の角度", unit: "°", series: [{ y: S[`${side}_elbow`], c: "--s1", n: "肘" }, { y: S[`${side}_shoulder`], c: "--s2", n: "肩" }, { y: S[`${side}_knee`], c: "--s3", n: "膝" }] },
+    { title: "体の回転", unit: "°", series: [{ y: S.pelvis_yaw, c: "--s1", n: "骨盤" }, { y: S.shoulder_yaw, c: "--s2", n: "肩" }, { y: S.twist, c: "--s4", n: "捻り(肩-骨盤)" }] },
+    { title: "床反力(推定)", unit: "体重比", series: [{ y: S.grf_vertical_ratio, c: "--s1", n: "上下" }, { y: S.grf_horizontal_ratio, c: "--s4", n: "水平" }] },
+  ];
+  $("charts").innerHTML = chartDefs.map((d, i) => `<h3>${esc(d.title)}(${esc(d.unit)})</h3>
+    <div class="legend">${d.series.map((s) => `<span><i style="background:var(${s.c})"></i>${esc(s.n)}</span>`).join("")}</div>
+    <canvas class="chart" data-i="${i}"></canvas>`).join("");
+  document.querySelectorAll(".chart").forEach((c) => c.addEventListener("click", (e) => {
+    const r = c.getBoundingClientRect(), pad = 34;
+    const f = Math.max(0, Math.min(1, (e.clientX - r.left - pad) / (r.width - pad - 6)));
+    video.currentTime = result.t0 + f * (result.n - 1) / result.fps;
+  }));
+}
+function drawCharts(k) {
+  document.querySelectorAll(".chart").forEach((c) => {
+    const d = chartDefs[+c.dataset.i], { g, w, h } = fitCanvas(c), pad = 34, n = result.n;
+    g.clearRect(0, 0, w, h);
+    const all = d.series.flatMap((s) => s.y);
+    let lo = Math.min(...all), hi = Math.max(...all);
+    if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+    const X = (i) => pad + (i / (n - 1)) * (w - pad - 6), Y = (v) => 8 + (1 - (v - lo) / (hi - lo)) * (h - 26);
+    g.fillStyle = css("--chip");
+    for (const sw of result.bio.swings) g.fillRect(X(sw.start), 8, Math.max(2, X(sw.end) - X(sw.start)), h - 26);
+    g.strokeStyle = css("--line"); g.fillStyle = css("--muted"); g.font = "11px sans-serif"; g.lineWidth = 1;
+    for (const v of [lo, (lo + hi) / 2, hi]) { g.beginPath(); g.moveTo(pad, Y(v)); g.lineTo(w - 6, Y(v)); g.stroke(); g.fillText(v.toFixed(Math.abs(hi - lo) < 5 ? 1 : 0), 2, Y(v) + 4); }
+    const dur = (n - 1) / result.fps;
+    for (let s = 0; s <= dur; s += dur > 12 ? 2 : 1) g.fillText(`${s}s`, X(s * result.fps) - 6, h - 4);
+    g.lineWidth = 2;
+    for (const s of d.series) {
+      g.strokeStyle = css(s.c); g.beginPath();
+      s.y.forEach((v, i) => (i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))));
+      g.stroke();
+    }
+    g.strokeStyle = css("--mark"); g.lineWidth = 1.5; g.beginPath(); g.moveTo(X(k), 8); g.lineTo(X(k), h - 18); g.stroke();
+  });
+}
+
+// ------------------------------------------------------------------
+// 結果の表示
+// ------------------------------------------------------------------
+function showResults() {
+  const bio = result.bio, rows = B.summarize(bio);
+  $("results").classList.remove("hidden");
+  const w = [];
+  if (bio.fps < B.MIN_FPS_FOR_STOPS) w.push(`<div class="note risk">${bio.fps}fpsの動画のため、関節の急停止は判定していません。速さのピークも鈍くなります。60fps以上で撮り直すと、怪我につながる動きを見つけやすくなります。</div>`);
+  if (bio.valid_ratio < 0.8) w.push(`<div class="note">主要な関節が見えているコマが${Math.round(bio.valid_ratio * 100)}%です。全身が映るように撮ると数値が安定します。</div>`);
+  if (!bio.swings.length) w.push(`<div class="note">スイングを検出できませんでした。手首の速さが小さいか、範囲が短い可能性があります。</div>`);
+  $("warnings").innerHTML = w.join("");
+
+  const twist = rows.find((r) => r.項目.startsWith("体幹の捻り"));
+  const scores = bio.swings.map((s) => s.chain.score);
+  const kpis = [
+    [bio.swings.length, "検出したスイング"],
+    [scores.length ? `${scores.filter((x) => x === 1).length}/${scores.length}` : "—", "連鎖の順序どおりのスイング"],
+    [bio.fps >= B.MIN_FPS_FOR_STOPS ? bio.abrupt_stops.length : "未判定", "関節の急停止"],
+    [`${twist.値}°`, `体幹の捻りの最大 <span class="tag ${esc(twist.判定)}">${esc(twist.判定)}</span>`],
+  ];
+  $("kpis").innerHTML = kpis.map(([v, l]) => `<div class="kpi"><b>${esc(v)}</b><span>${l}</span></div>`).join("");
+
+  $("chains").innerHTML = bio.swings.length ? bio.swings.map((sw, i) => {
+    const rel = sw.chain.peak_time_rel_s, lo = -0.6, hi = 0.15, X = (t) => ((t - lo) / (hi - lo)) * 100;
+    const okTxt = sw.chain.score === 1 ? "順序どおり" : "順序の乱れあり";
+    return `<div class="chain"><b>#${i + 1}</b> ${sw.impact_time_s.toFixed(2)}秒 ・ 手首 ${sw.peak_speed_mps.toFixed(1)} m/s <span class="tag ${okTxt}">${okTxt}</span>
+      ${B.CHAIN_ORDER.map((k) => `<div class="ln"><span>${esc(B.CHAIN_NAMES_JA[k])}</span><div class="tr"><b style="left:${X(0)}%"></b><i style="left:${X(rel[k])}%" title="${(rel[k] * 1000).toFixed(0)}ms"></i></div></div>`).join("")}
+      <div class="muted">ピークの間隔(骨盤→体幹→肘→手首): ${sw.chain.lags_ms.map((x) => x.toFixed(0)).join(" / ")} ms</div></div>`;
+  }).join("") : `<p class="muted">スイングが検出されていません。</p>`;
+
+  let lastCat = "";
+  $("summary").innerHTML = `<table><thead><tr><th>項目</th><th>値</th><th>判定</th></tr></thead><tbody>${rows.map((r) => {
+    const head = r.区分 !== lastCat ? `<tr><th colspan="3" style="padding-top:12px">${esc(r.区分)}</th></tr>` : "";
+    lastCat = r.区分;
+    return `${head}<tr><td>${esc(r.項目)}</td><td class="v">${esc(r.値)} ${esc(r.単位)}</td><td>${r.判定 ? `<span class="tag ${esc(r.判定)}">${esc(r.判定)}</span>` : ""}</td></tr>`;
+  }).join("")}</tbody></table>`;
+  $("grfNotes").textContent = "床反力: " + B.GRF_NOTES.join(" ");
+
+  setupCharts();
+  buildPrompt();
+  video.currentTime = result.t0;
+  renderAt();
+  $("results").scrollIntoView({ behavior: "smooth" });
+}
+
+// ------------------------------------------------------------------
+// AIに相談(相談文を作るだけ。送信はしない)
+// ------------------------------------------------------------------
+function buildPrompt() {
+  const bio = result.bio, rows = B.summarize(bio);
+  const pick = (cats) => rows.filter((r) => cats.includes(r.区分) && r.項目 !== "注意")
+    .map((r) => `- ${r.項目}: ${r.値}${r.単位 ? " " + r.単位 : ""}${r.判定 ? `(${r.判定})` : ""}`).join("\n");
+  const memo = $("noteMemo").value.trim();
+  $("prompt").value = `あなたは卓球の経験豊富なコーチです。
+以下は、私の練習動画を骨格推定で解析した数値です。
+
+【状況】
+- 技術: ${$("tech").value}
+- 利き手: ${bio.hand === "right" ? "右" : "左"}
+- レベル: ${$("level").value}
+- 動画: ${bio.fps}fps、${(result.n / bio.fps).toFixed(1)}秒、撮影はプレイヤーの斜め後方から
+${memo ? `- 練習ノートのメモ: ${memo}\n` : ""}
+【数値(1台のカメラからの推定値)】
+${pick(["品質", "スイング", "連動性", "負担", "軸", "脱力"])}
+${pick(["床反力"])}
+
+【見てほしい点】
+1. 体の回転の順番(骨盤 → 体幹 → 肘 → 手首)
+2. 関節への負担(急停止・捻り)
+3. 重心と軸の安定
+
+【答え方】
+良い点を1つ、改善点を2つ、次の練習メニューを3つ、短く答えてください。
+数値は推定値で誤差があること、判定の基準は仮の値で医学的な根拠がないことを前提にしてください。
+体に痛みがある場合は、練習より休養や専門家への相談を優先するよう助言してください。`;
+}
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("prompt").value); $("copyMsg").textContent = "コピーしました。AIの入力欄に貼り付けてください。"; }
+  catch { $("prompt").select(); $("copyMsg").textContent = "自動でコピーできませんでした。文章を長押ししてコピーしてください。"; }
+});
+
+// ------------------------------------------------------------------
+// 保存
+// ------------------------------------------------------------------
+function download(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const baseName = () => (fileName.replace(/\.[^.]+$/, "") || "checker");
+$("dlCsv").addEventListener("click", () => download(`${baseName()}_timeseries.csv`, B.timeseriesCsv(result.bio), "text/csv"));
+$("dlJson").addEventListener("click", () => download(`${baseName()}_landmarks.json`,
+  JSON.stringify({ fps: result.fps, start_sec: result.t0, image: result.img, world: result.wld }, (k, v) => (typeof v === "number" && !Number.isFinite(v) ? null : v)), "application/json"));
+
+window.__checker = { get result() { return result; }, finishAnalysis }; // 動作確認用
+}
+</script>
+</body>
+</html>
