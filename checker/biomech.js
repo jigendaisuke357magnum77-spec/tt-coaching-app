@@ -574,8 +574,204 @@
     return lines.join("\n");
   }
 
+  // ------------------------------------------------------------------
+  // 8. 2本のスイングの比較(Python 版 normalize_swing / compare_swing_metrics と同じ)
+  // ------------------------------------------------------------------
+  const N_PRE = 50, N_POST = 50;
+  function normalizeSwing(series, sw, nPre = N_PRE, nPost = N_POST) {
+    const at = (x) => {
+      const i = Math.floor(x);
+      if (i < 0) return series[0];
+      if (i >= series.length - 1) return series[series.length - 1];
+      return series[i] + (series[i + 1] - series[i]) * (x - i);
+    };
+    const pre = range(nPre).map((k) => at(sw.start + ((sw.impact - sw.start) * k) / nPre));
+    const post = range(nPost + 1).map((k) => at(sw.impact + ((sw.end - sw.impact) * k) / nPost));
+    return pre.concat(post);
+  }
+  // 正規化した位置(0〜100, 50=インパクト)を、インパクトからの秒数に戻す
+  function normIndexToTau(idx, sw, fps, nPre = N_PRE, nPost = N_POST) {
+    const f = idx < nPre ? sw.start + ((sw.impact - sw.start) * idx) / nPre : sw.impact + ((sw.end - sw.impact) * (idx - nPre)) / nPost;
+    return (f - sw.impact) / fps;
+  }
+  const COMPARE_KEYS = [["肘角度(利き腕)", "{hand}_elbow"], ["膝角度(利き腕側)", "{hand}_knee"], ["手首速度", "wrist_speed"],
+    ["体幹の捻り", "twist"], ["体幹の傾き", "trunk_tilt"],
+    ["床反力(上下, 体重比)", "grf_vertical_ratio"], ["床反力(水平, 体重比)", "grf_horizontal_ratio"]];
+  const MIRROR_SIGN_KEYS = ["twist", "pelvis_yaw", "shoulder_yaw"];
+  function swingSeries(bio, sw, key, mirror) {
+    const y = normalizeSwing(bio.signals[key.replace("{hand}", bio.hand)], sw);
+    return mirror && MIRROR_SIGN_KEYS.includes(key) ? y.map((v) => -v) : y;
+  }
+  function corrcoef(a, b) {
+    const ma = mean(a), mb = mean(b);
+    let sab = 0, saa = 0, sbb = 0;
+    for (let i = 0; i < a.length; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2; }
+    return sab / Math.sqrt(saa * sbb);
+  }
+  function compareSwingMetrics(bioA, bioB, ia = 0, ib = 0, mirror = false) {
+    const sa = bioA.swings[ia], sb = bioB.swings[ib];
+    return COMPARE_KEYS.map(([label, key]) => {
+      const a = swingSeries(bioA, sa, key, false), b = swingSeries(bioB, sb, key, mirror);
+      const d = a.map((v, i) => v - b[i]);
+      return {
+        項目: label, RMSE: Math.sqrt(mean(d.map((x) => x * x))),
+        相関: std(a) > 1e-9 && std(b) > 1e-9 ? corrcoef(a, b) : NaN, 最大差: max(d.map(Math.abs)),
+      };
+    });
+  }
+
+  // 「気になる差」の目安。この値で割った大きさで違いを並べる。仮の値で、専門家の検証を受けていない
+  const COMPARE_THRESHOLDS = { angle: 15, twist: 10, tilt: 10, chain_ms: 30, com_m: 0.05, grf: 0.2 };
+  const LM_HAND = (bio) => (bio.hand === "right"
+    ? { shoulder: R_SHOULDER, elbow: R_ELBOW, wrist: R_WRIST, hip: R_HIP, knee: R_KNEE }
+    : { shoulder: L_SHOULDER, elbow: L_ELBOW, wrist: L_WRIST, hip: L_HIP, knee: L_KNEE });
+  const phaseText = (idx) => (idx < 44 ? "打つ前" : idx <= 56 ? "打つ瞬間" : "打ったあと");
+
+  /*
+   * 自分(A)と相手(B, お手本や過去の自分)のスイングを比べ、違いを大きい順に並べる。
+   * 違いごとに、やさしい言葉の説明・原因の候補(断定しない)・問題の場面(インパクトからの秒数)・
+   * 印を付ける関節を返す。比べられないときは comparable=false と理由を返し、違いは指摘しない。
+   */
+  function compareFindings(bioA, bioB, ia = 0, ib = 0, { mirror = false, refName = "お手本" } = {}) {
+    const reasons = [];
+    if (!bioA.swings.length) reasons.push("自分の動画でスイングを検出できませんでした。");
+    if (!bioB.swings.length) reasons.push("比べる相手の動画でスイングを検出できませんでした。");
+    if (bioA.valid_ratio < 0.8) reasons.push(`自分の動画で、主要な関節が見えているコマが${Math.round(bioA.valid_ratio * 100)}%しかありません(8割未満)。`);
+    if (bioB.valid_ratio < 0.8) reasons.push(`比べる相手の動画で、主要な関節が見えているコマが${Math.round(bioB.valid_ratio * 100)}%しかありません(8割未満)。`);
+    if (bioA.hand !== bioB.hand && !mirror) reasons.push("利き手が違います。左右を反転して比べてください。");
+    if (reasons.length) return { comparable: false, reasons, findings: [] };
+
+    const sa = bioA.swings[ia], sb = bioB.swings[ib], T = COMPARE_THRESHOLDS;
+    const ser = (key) => [swingSeries(bioA, sa, key, false), swingSeries(bioB, sb, key, mirror)];
+    const tauA = (idx) => normIndexToTau(idx, sa, bioA.fps), tauB = (idx) => normIndexToTau(idx, sb, bioB.fps);
+    const la = LM_HAND(bioA), lb = LM_HAND(bioB);
+    const findings = [];
+    const push = (f) => findings.push(Object.assign(f, { ratio: Math.abs(f.diff) / f.threshold }));
+
+    // 関節の角度: 一番ずれた瞬間で比べる
+    const ANGLES = [
+      { key: "{hand}_elbow", part: "elbow", label: "肘の角度", more: "肘がお手本より伸びています", less: "肘がお手本より曲がっています",
+        causes: ["体の回転が小さく、腕の曲げ伸ばしで打っている", "打点が体に近すぎる、または遠すぎる"] },
+      { key: "{hand}_shoulder", part: "shoulder", label: "腕の上がり(脇の開き)", more: "脇がお手本より開いています", less: "脇がお手本より閉じています",
+        causes: ["打点の高さがお手本と違う", "体の回転の足りない分を腕で補っている"] },
+      { key: "{hand}_knee", part: "knee", label: "膝の曲げ", more: "膝がお手本より伸びています(姿勢が高い)", less: "膝がお手本より曲がっています(姿勢が低い)",
+        causes: ["構えの高さがお手本と違う", "踏み込みの深さが違う"] },
+    ];
+    for (const g of ANGLES) {
+      const [a, b] = ser(g.key), d = a.map((v, i) => v - b[i]);
+      const idx = argmax(d.map(Math.abs));
+      push({ key: g.key, label: g.label, unit: "°", threshold: T.angle, diff: d[idx], mine: a[idx], model: b[idx],
+        text: `${phaseText(idx)}、${d[idx] > 0 ? g.more : g.less}(差 ${Math.abs(d[idx]).toFixed(0)}°)。`,
+        causes: g.causes, tauA: tauA(idx), tauB: tauB(idx), jointsA: [la[g.part]], jointsB: [lb[g.part]] });
+    }
+
+    // 体幹の捻り: スイング中の最大の大きさで比べる
+    {
+      const [a, b] = ser("twist"), pa = max(a.map(Math.abs)), pb = max(b.map(Math.abs)), d = pa - pb;
+      const ia2 = argmax(a.map(Math.abs)), ib2 = argmax(b.map(Math.abs));
+      push({ key: "twist", label: "体の捻り(肩と骨盤のずれ)", unit: "°", threshold: T.twist, diff: d, mine: pa, model: pb,
+        text: d < 0 ? `体の捻りがお手本より小さめです(自分 ${pa.toFixed(0)}° / お手本 ${pb.toFixed(0)}°)。` : `体の捻りがお手本より大きめです(自分 ${pa.toFixed(0)}° / お手本 ${pb.toFixed(0)}°)。`,
+        causes: d < 0 ? ["打つ前に肩が十分に入っていない", "骨盤と肩が一緒に回っている"] : ["腰や肩をひねりすぎて、戻すのが遅れている", "体幹への負担が大きくなっている可能性がある"],
+        tauA: tauA(ia2), tauB: tauB(ib2), jointsA: [L_SHOULDER, R_SHOULDER, L_HIP, R_HIP], jointsB: [L_SHOULDER, R_SHOULDER, L_HIP, R_HIP] });
+    }
+    // 体幹の傾き
+    {
+      const [a, b] = ser("trunk_tilt"), d = a.map((v, i) => v - b[i]), idx = argmax(d.map(Math.abs));
+      push({ key: "trunk_tilt", label: "上体の傾き", unit: "°", threshold: T.tilt, diff: d[idx], mine: a[idx], model: b[idx],
+        text: `${phaseText(idx)}、上体の傾きがお手本より${d[idx] > 0 ? "大きい(前や横に倒れている)" : "小さい(起きている)"}です(差 ${Math.abs(d[idx]).toFixed(0)}°)。`,
+        causes: ["構えの前傾の深さが違う", "打球に合わせて上体が突っ込んでいる、または起き上がっている"],
+        tauA: tauA(idx), tauB: tauB(idx), jointsA: [L_SHOULDER, R_SHOULDER], jointsB: [L_SHOULDER, R_SHOULDER] });
+    }
+
+    // 運動連鎖: ピークの間隔と順番
+    const ca = sa.chain, cb = sb.chain;
+    const PAIRS = [
+      { label: "骨盤 → 肩の回転のつながり", joint: "shoulder", causes: ["下半身が止まったまま、上体だけで回っている", "骨盤と肩が同時に回っている"] },
+      { label: "肩 → 肘のつながり", joint: "elbow", causes: ["体が回る前に肘を先に出している", "腕だけで打っている"] },
+      { label: "肘 → 手首のつながり", joint: "wrist", causes: ["手首を早く使いすぎている", "肘の伸ばしと手首の動きが一緒になっている"] },
+    ];
+    PAIRS.forEach((p, i) => {
+      const lA = ca.lags_ms[i], lB = cb.lags_ms[i], d = lA - lB;
+      const broken = !ca.pairs_ok[i] && cb.pairs_ok[i];
+      const later = CHAIN_ORDER[i + 1];
+      const f = { key: `chain_${i}`, label: p.label, unit: "ms", threshold: T.chain_ms, diff: d, mine: lA, model: lB,
+        text: broken ? `${p.label}の順番が、お手本と逆になっています(自分は${CHAIN_NAMES_JA[later]}のピークが先)。`
+          : `${p.label}の間隔が、お手本より${d < 0 ? "短い" : "長い"}です(自分 ${lA.toFixed(0)}ms / お手本 ${lB.toFixed(0)}ms)。`,
+        causes: p.causes, tauA: ca.peak_time_rel_s[later], tauB: cb.peak_time_rel_s[later], jointsA: [la[p.joint]], jointsB: [lb[p.joint]] };
+      push(f);
+      if (broken) f.ratio = Math.max(f.ratio, 2); // 順番が逆なのは、間隔のずれより重く見る
+    });
+
+    // 重心の左右の移動(スイング中の幅)
+    {
+      const w = (bio, sw) => ptp(bio.com.slice(sw.start, sw.end + 1).map((c) => c[0]));
+      const a = w(bioA, sa), b = w(bioB, sb), d = a - b;
+      push({ key: "com_x", label: "重心の左右の移動", unit: "m", threshold: T.com_m, diff: d, mine: a, model: b,
+        text: `スイング中の重心の左右の移動が、お手本より${d < 0 ? "小さい" : "大きい"}です(自分 ${(a * 100).toFixed(0)}cm / お手本 ${(b * 100).toFixed(0)}cm)。`,
+        causes: d < 0 ? ["足を使わず、手で打っている", "踏み込みが小さい"] : ["体が流れて、軸がぶれている", "打ったあとに体勢を戻せていない"],
+        tauA: 0, tauB: 0, jointsA: ["com"], jointsB: ["com"] });
+    }
+    // 床反力(推定)の上下ピーク
+    {
+      const a = sa.grf.vertical_peak_ratio, b = sb.grf.vertical_peak_ratio, d = a - b;
+      push({ key: "grf_v", label: "踏み込みの強さ(床反力の推定)", unit: "体重比", threshold: T.grf, diff: d, mine: a, model: b,
+        text: `踏み込みの強さ(推定)が、お手本より${d < 0 ? "弱い" : "強い"}です(自分 ${a.toFixed(2)} / お手本 ${b.toFixed(2)} 体重比)。`,
+        causes: d < 0 ? ["足で床を押す動きが小さい", "重心の上下の動きが小さい"] : ["踏み込みが強く、膝や足首への負担が大きい可能性がある"],
+        tauA: -sa.grf.vertical_peak_before_impact_s, tauB: -sb.grf.vertical_peak_before_impact_s, jointsA: [L_ANKLE, R_ANKLE], jointsB: [L_ANKLE, R_ANKLE] });
+    }
+
+    if (refName !== "お手本") for (const f of findings) f.text = f.text.split("お手本").join(refName);
+    findings.sort((x, y) => y.ratio - x.ratio);
+    return {
+      comparable: true, reasons: [], findings, notable: findings.filter((f) => f.ratio >= 1).slice(0, 3),
+      rows: compareSwingMetrics(bioA, bioB, ia, ib, mirror),
+      curves: Object.fromEntries(["{hand}_elbow", "twist", "wrist_speed"].map((k) => [k, ser(k)])),
+    };
+  }
+
+  // テスト用の合成スイング(tests/synthetic_pose.py と同じ動き。ノイズなし・急停止なし)。
+  // 本物のお手本がないうちの「仮想お手本」に使う。実在の選手のデータではない
+  function virtualModel() {
+    const fps = 120, T = 600, IMPACTS = [1.0, 3.0], back = 0.45, PX = 500;
+    const step = (t, t0, w) => 0.5 * (1 + Math.tanh((t - t0) / w));
+    const rotY = (a, v) => [Math.cos(a) * v[0] + Math.sin(a) * v[2], v[1], -Math.sin(a) * v[0] + Math.cos(a) * v[2]];
+    const unit = (v) => scale(v, 1 / (norm3(v) + 1e-12));
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const img = [], wld = [];
+    for (let i = 0; i < T; i++) {
+      const t = i / fps;
+      let pelvis = 0, shoulder = 0, armFwd = 0, elbowDeg = 80;
+      for (const imp of IMPACTS) {
+        pelvis += (35 * Math.PI / 180) * (step(t, imp - 0.15, 0.05) - step(t, imp + back, 0.15));
+        shoulder += (50 * Math.PI / 180) * (step(t, imp - 0.10, 0.05) - step(t, imp + back, 0.15));
+        armFwd += (70 * Math.PI / 180) * (step(t, imp - 0.02, 0.04) - step(t, imp + back, 0.15));
+        elbowDeg += 85 * (step(t, imp - 0.05, 0.08) - step(t, imp + back, 0.15));
+      }
+      const P = range(N_LM).map(() => [0, 0, 0]);
+      P[L_HIP] = rotY(pelvis, [-0.10, 0, 0]); P[R_HIP] = rotY(pelvis, [0.10, 0, 0]);
+      for (const [h, k, a, f] of [[L_HIP, L_KNEE, L_ANKLE, L_FOOT], [R_HIP, R_KNEE, R_ANKLE, R_FOOT]]) {
+        P[k] = add(P[h], [0, 0.42, 0]); P[a] = add(P[h], [0, 0.85, 0]); P[f] = add(P[h], [0, 0.88, -0.15]);
+      }
+      P[L_SHOULDER] = rotY(shoulder, [-0.19, -0.50, 0]); P[R_SHOULDER] = rotY(shoulder, [0.19, -0.50, 0]);
+      P[L_EAR] = [-0.08, -0.68, 0]; P[R_EAR] = [0.08, -0.68, 0]; P[0] = [0, -0.66, -0.08];
+      const up = unit(rotY(shoulder, [0.2, 0.9, -Math.sin(armFwd)]));
+      const elb = add(P[R_SHOULDER], scale(up, 0.30)), th = (elbowDeg * Math.PI) / 180;
+      const side = rotY(shoulder, [0, 0, 1]), perp = unit(sub(side, scale(up, dot(side, up))));
+      const fore = unit(add(scale(up, -Math.cos(th)), scale(perp, Math.sin(th))));
+      const wr = add(elb, scale(fore, 0.26));
+      P[R_ELBOW] = elb; P[R_WRIST] = wr; P[R_INDEX] = add(wr, scale(fore, 0.08)); P[R_PINKY] = add(add(wr, scale(fore, 0.07)), [0.01, 0, 0]);
+      P[L_ELBOW] = add(P[L_SHOULDER], [-0.05, 0.28, 0.05]); P[L_WRIST] = add(P[L_ELBOW], [-0.02, 0.24, 0.10]);
+      P[L_INDEX] = add(P[L_WRIST], [0, 0.08, 0.02]); P[L_PINKY] = add(P[L_WRIST], [0, 0.07, 0.02]);
+      const hip = [0.25 * Math.sin((2 * Math.PI * t) / 4), 1.0 + 0.02 * Math.sin(2 * Math.PI * t * 1.5), 0];
+      img.push(P.map((p) => { const q = add(p, hip); return [q[0] * PX + 640, q[1] * PX + 100, q[2] * PX, 0.95]; }));
+      wld.push(P.map((p) => [p[0], p[1], p[2], 0.95]));
+    }
+    return { img, wld, fps, videoW: 1280, videoH: 1150 };
+  }
+
   const api = {
-    analyzeBiomech, summarize, timeseriesCsv, savgol1, findPeaks, smooth, derivative, interpolateNans,
+    analyzeBiomech, summarize, timeseriesCsv,
+    normalizeSwing, normIndexToTau, compareSwingMetrics, compareFindings, virtualModel, COMPARE_THRESHOLDS, savgol1, findPeaks, smooth, derivative, interpolateNans,
     estimateScaleMPerPx, buildMetricPositions, estimateCom, computeJointAngles, rotationSeries, axisMetrics,
     detectSwings, kineticChain, detectAbruptStops, estimateGrf, symmetryReport,
     CHAIN_ORDER, CHAIN_NAMES_JA, JOINT_NAMES_JA, GRF_NOTES, MIN_FPS_FOR_STOPS, POSTHOC_RULES,
