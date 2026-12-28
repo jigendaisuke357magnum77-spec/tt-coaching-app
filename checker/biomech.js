@@ -621,7 +621,7 @@
   }
 
   // 「気になる差」の目安。この値で割った大きさで違いを並べる。仮の値で、専門家の検証を受けていない
-  const COMPARE_THRESHOLDS = { angle: 15, twist: 10, tilt: 10, chain_ms: 30, com_m: 0.05, grf: 0.2 };
+  const COMPARE_THRESHOLDS = { angle: 15, twist: 10, tilt: 10, chain_ms: 30, com_m: 0.05, grf: 0.2, turn_shoulder: 20, turn_pelvis: 15, turn_follow: 20, wrist_torso: 2.0, energy_rel: 0.3 };
   const LM_HAND = (bio) => (bio.hand === "right"
     ? { shoulder: R_SHOULDER, elbow: R_ELBOW, wrist: R_WRIST, hip: R_HIP, knee: R_KNEE }
     : { shoulder: L_SHOULDER, elbow: L_ELBOW, wrist: L_WRIST, hip: L_HIP, knee: L_KNEE });
@@ -632,7 +632,7 @@
    * 違いごとに、やさしい言葉の説明・原因の候補(断定しない)・問題の場面(インパクトからの秒数)・
    * 印を付ける関節を返す。比べられないときは comparable=false と理由を返し、違いは指摘しない。
    */
-  function compareFindings(bioA, bioB, ia = 0, ib = 0, { mirror = false, refName = "お手本" } = {}) {
+  function compareFindings(bioA, bioB, ia = 0, ib = 0, { mirror = false, refName = "お手本", tech = null, detA = null, detB = null } = {}) {
     const reasons = [];
     if (!bioA.swings.length) reasons.push("自分の動画でスイングを検出できませんでした。");
     if (!bioB.swings.length) reasons.push("比べる相手の動画でスイングを検出できませんでした。");
@@ -720,6 +720,52 @@
         tauA: -sa.grf.vertical_peak_before_impact_s, tauB: -sb.grf.vertical_peak_before_impact_s, jointsA: [L_ANKLE, R_ANKLE], jointsB: [L_ANKLE, R_ANKLE] });
     }
 
+    // 回転の量・打球後の動き・体の大きさに左右されない速さ・部位ごとの勢い(引き継ぎの Before/After で違いが出た所)
+    {
+      const A2 = (detA || swingDetails(bioA, tech)).swings[ia], B2 = (detB || swingDetails(bioB, tech)).swings[ib];
+      const a = A2.amounts, b = B2.amounts, hand = (bio) => LM_HAND(bio);
+      const AMT = [
+        { k: "shoulder_turn_deg", label: "肩の回転の大きさ", thr: T.turn_shoulder, tau: -0.3, j: "shoulder", less: "打つ前の肩の回転が、お手本より小さいです", more: "打つ前の肩の回転が、お手本より大きいです",
+          causes: ["バックスイングで肩が十分に入っていない", "腕だけで振っている"], causesMore: ["肩を回しすぎて、戻すのが遅れている"] },
+        { k: "pelvis_turn_deg", label: "腰の回転の大きさ", thr: T.turn_pelvis, tau: -0.3, j: "hip", less: "打つ前の腰の回転が、お手本より小さいです", more: "打つ前の腰の回転が、お手本より大きいです",
+          causes: ["下半身を使わず、上体だけで回っている", "足の位置で腰が回りにくくなっている"], causesMore: ["腰を回しすぎて、体が流れている"] },
+        { k: "follow_turn_deg", label: "打球後の肩の回り", thr: T.turn_follow, tau: 0.15, j: "shoulder", less: "打ったあとの肩の回りが、お手本より小さいです", more: "打ったあとの肩の回りが、お手本より大きいです",
+          causes: ["打球で体の回転が止まっている", "振り抜く前に戻ろうとしている"], causesMore: ["振り抜きすぎて、次の構えへの戻りが遅れる可能性がある"] },
+        { k: "knee_after_deg", label: "打球後のひざの深さ", thr: T.angle, tau: 0.15, j: "knee", less: "打ったあとのひざが、お手本より深く曲がっています", more: "打ったあとのひざが、お手本より浅いです(伸びています)",
+          causes: ["立ち上がりながら打っている", "踏み込みが浅い"], causesMore: ["深く沈みすぎて、戻りが遅れる可能性がある"], invert: true },
+        { k: "wrist_torso_per_s", label: "手首の速さ(胴の長さ/秒)", thr: T.wrist_torso, tau: 0, j: "wrist", less: "手首の最高速度(体の大きさをならした値)が、お手本より遅いです", more: "手首の最高速度(体の大きさをならした値)が、お手本より速いです",
+          causes: ["体からの勢いが腕に伝わりきっていない", "スイングが小さい"], causesMore: ["腕の振りに頼っていて、ひじや肩への負担が大きい可能性がある"] },
+      ];
+      for (const g of AMT) {
+        const d = a[g.k] - b[g.k], smaller = g.invert ? d > 0 : d < 0;
+        push({ key: g.k, label: g.label, unit: g.k === "wrist_torso_per_s" ? "胴長/秒" : "°", threshold: g.thr, diff: d, mine: a[g.k], model: b[g.k],
+          text: `${smaller ? g.less : g.more}(自分 ${a[g.k].toFixed(g.k === "wrist_torso_per_s" ? 1 : 0)} / お手本 ${b[g.k].toFixed(g.k === "wrist_torso_per_s" ? 1 : 0)})。`,
+          causes: smaller ? g.causes : g.causesMore, tauA: g.tau, tauB: g.tau, jointsA: [hand(bioA)[g.j]], jointsB: [hand(bioB)[g.j]] });
+      }
+      // 勢い(運動エネルギー)は体重1kgあたりで比べる。差がお手本の30%を超えたら目安超え
+      const massA = bioA.body_mass_kg || ASSUMED_MASS, massB = bioB.body_mass_kg || ASSUMED_MASS;
+      const EN = [["legs", "下半身の勢い", [L_KNEE, R_KNEE], ["足で床を押す動きが小さい", "踏み込みが小さい"]],
+        ["trunk", "体幹の勢い", [L_SHOULDER, R_SHOULDER, L_HIP, R_HIP], ["体の回転が小さい", "下半身からの勢いが体幹に伝わっていない"]],
+        ["forearm", "前腕・手の勢い", [hand(bioA).wrist], ["体幹からの勢いが腕に伝わりきっていない", "スイングが小さい"]]];
+      for (const [k, label, js, causes] of EN) {
+        const ea = a.energy_peak_j[k] / massA, eb = b.energy_peak_j[k] / massB, d = ea - eb;
+        push({ key: "energy_" + k, label, unit: "J/kg", threshold: Math.max(0.01, eb * T.energy_rel), diff: d, mine: ea, model: eb,
+          text: `打つ前後の${label}が、お手本より${d < 0 ? "小さい" : "大きい"}です(自分 ${ea.toFixed(2)} / お手本 ${eb.toFixed(2)} J/kg)。`,
+          causes: d < 0 ? causes : ["勢いが大きく、関節への負担も大きくなっている可能性がある"], tauA: -0.05, tauB: -0.05,
+          jointsA: k === "forearm" ? [hand(bioA).wrist] : js, jointsB: k === "forearm" ? [hand(bioB).wrist] : js });
+      }
+      // 連動の判定(緑・黄・赤): 相手より悪いときだけ挙げる
+      const rank = { green: 0, yellow: 1, red: 2, na: 0 };
+      for (const [chain, label, j] of [["energy", "勢いの連動(下半身→体幹→上腕→前腕)", "elbow"], ["rotation", "回転の連動(骨盤→肩→肘→手首)", "shoulder"]]) {
+        const ca2 = A2[chain], cb2 = B2[chain], d = rank[ca2.color] - rank[cb2.color];
+        if (d <= 0) continue;
+        const bad = ca2.pairs.find((p) => p.color === ca2.color);
+        push({ key: "judge_" + chain, label, unit: "段階", threshold: 1, diff: d * 1.5, mine: rank[ca2.color], model: rank[cb2.color],
+          text: `${label}が「${COLOR_JA[ca2.color]}」です(お手本は「${COLOR_JA[cb2.color]}」)。特に ${PART_JA[bad.from]} → ${PART_JA[bad.to]} の所を確かめてください。`,
+          causes: ["末端(腕や手)が先に最速になっている", "途中で勢いが落ちている"], tauA: 0, tauB: 0, jointsA: [hand(bioA)[j]], jointsB: [hand(bioB)[j]] });
+      }
+    }
+
     if (refName !== "お手本") for (const f of findings) f.text = f.text.split("お手本").join(refName);
     findings.sort((x, y) => y.ratio - x.ratio);
     return {
@@ -729,9 +775,280 @@
     };
   }
 
+  // ------------------------------------------------------------------
+  // 9. 連動の詳しい見方(引き継ぎ「卓球フォーム解析」2026-12-28 の方法を移したもの)
+  //    - 部位ごとの運動エネルギー、連動の判定(緑・黄・赤)、回り始めの順番、回転の量
+  //    - 判定はすべて「確認する場所の候補」で、欠点の診断ではない
+  // ------------------------------------------------------------------
+  // 部位の質量比(体重に対する割合)。胴は左右の肩-腰に半分ずつ。ラケット側の手に +0.0028
+  const SEG_MASS = { torso: 0.435, head: 0.069, upper: 0.027, fore: 0.016, hand: 0.006, racket: 0.0028, thigh: 0.142, shank: 0.043, foot: 0.014 };
+  const ASSUMED_MASS = 65; // 体重が入っていないときの仮の値(エネルギーは相対的な目安になる)
+
+  // 技術ごとの判定範囲。振りかぶりのピークを打球と取り違えないため
+  function techKind(tech) {
+    if (!tech) return "default";
+    if (tech.includes("サーブ")) return "serve";
+    if (/ドライブ|ロング|ショート/.test(tech)) return "stroke";
+    return "default";
+  }
+  function judgeWindow(sw, fps, n, tech, forearmE) {
+    const k = techKind(tech), imp = sw.impact, clampI = (i) => Math.max(0, Math.min(n - 1, i));
+    if (k === "serve") return [clampI(imp - Math.round(0.4 * fps)), clampI(imp + Math.round(0.2 * fps))];
+    if (k === "stroke" && forearmE) { // 前腕の勢いが最小になった所(前に振り始める所)から
+      const s0 = clampI(imp - Math.round(0.8 * fps));
+      let m = s0;
+      for (let i = s0; i <= imp; i++) if (forearmE[i] < forearmE[m]) m = i;
+      return [m, clampI(imp + Math.round(0.15 * fps))];
+    }
+    return [clampI(imp - Math.round(0.6 * fps)), clampI(imp + Math.round(0.15 * fps))];
+  }
+
+  // 部位ごとの運動エネルギー(J)。KE = m/6 × (v1² + v1・v2 + v2²)、v1・v2 は部位の両端の速度
+  function segmentEnergies(pos, fps, hand, massKg, windowSec = 0.15) {
+    const vel = derivative(pos, fps, 1, windowSec);
+    const M = massKg || ASSUMED_MASS, side = hand === "right" ? "R" : "L";
+    const IDX = {
+      L: { s: L_SHOULDER, e: L_ELBOW, w: L_WRIST, i: L_INDEX, p: L_PINKY, h: L_HIP, k: L_KNEE, a: L_ANKLE, f: L_FOOT },
+      R: { s: R_SHOULDER, e: R_ELBOW, w: R_WRIST, i: R_INDEX, p: R_PINKY, h: R_HIP, k: R_KNEE, a: R_ANKLE, f: R_FOOT },
+    };
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const ke = (m, v1, v2) => ((m * M) / 6) * (dot(v1, v1) + dot(v1, v2) + dot(v2, v2));
+    const out = { feet: [], shanks: [], thighs: [], legs: [], trunk: [], upper: [], forearm: [] };
+    for (let t = 0; t < pos.length; t++) {
+      const V = vel[t];
+      let feet = 0, shanks = 0, thighs = 0, trunk = 0;
+      for (const sd of ["L", "R"]) {
+        const x = IDX[sd];
+        thighs += ke(SEG_MASS.thigh, V[x.h], V[x.k]);
+        shanks += ke(SEG_MASS.shank, V[x.k], V[x.a]);
+        feet += ke(SEG_MASS.foot, V[x.a], V[x.f]);
+        trunk += ke(SEG_MASS.torso / 2, V[x.s], V[x.h]);
+      }
+      const vh = midpt(V[L_EAR], V[R_EAR]);
+      trunk += 0.5 * SEG_MASS.head * M * dot(vh, vh);
+      const x = IDX[side], vHand = midpt(V[x.i], V[x.p]);
+      out.feet.push(feet); out.shanks.push(shanks); out.thighs.push(thighs); out.legs.push(feet + shanks + thighs);
+      out.trunk.push(trunk);
+      out.upper.push(ke(SEG_MASS.upper, V[x.s], V[x.e]));
+      out.forearm.push(ke(SEG_MASS.fore, V[x.e], V[x.w]) + ke(SEG_MASS.hand + SEG_MASS.racket, V[x.w], vHand));
+    }
+    return out;
+  }
+
+  // 平滑化の幅(コマ)を3通り。30fps 前後は 5・7・9、それより速いときは 0.075・0.125・0.175 秒相当
+  function chainWindows(fps) {
+    if (fps <= 45) return [5, 7, 9];
+    return [0.075, 0.125, 0.175].map((s) => { let w = Math.round(s * fps); if (w % 2 === 0) w++; return Math.max(5, w); });
+  }
+  // この差より小さいずれは順番として扱わない(30fps で2コマ、120fps で4コマ)
+  const marginFrames = (fps) => (fps <= 45 ? 2 : Math.max(2, Math.round(fps * 0.033)));
+  const COLOR_JA = { green: "逆転なし", yellow: "微妙", red: "途切れ", na: "判定不能" };
+  const PART_JA = { legs: "下半身", feet: "足", shanks: "すね", thighs: "もも", trunk: "体幹", upper: "上腕", forearm: "前腕・手", pelvis: "骨盤", elbow: "肘", wrist: "手首" };
+
+  // 3通りの幅で同じ判定をして、全部で引っかかれば赤、一部なら黄、なければ緑
+  function judgeChain(seriesByWindow, names, win, fps, dropoutKey = null) {
+    const [s, e] = win, mg = marginFrames(fps), nW = seriesByWindow.length;
+    const pairs = names.slice(0, -1).map((a, i) => ({ from: a, to: names[i + 1], flags: 0, dropout: 0 }));
+    let midPeaks = null;
+    seriesByWindow.forEach((S, wi) => {
+      const pk = {};
+      for (const k of names) pk[k] = s + argmax(S[k].slice(s, e + 1));
+      if (wi === Math.floor(nW / 2)) midPeaks = pk;
+      pairs.forEach((p, i) => {
+        let bad = pk[p.to] < pk[p.from] - mg; // 末端側が先に最速になっている
+        if (dropoutKey && i === pairs.length - 1) { // 末端の勢いがピークの前に15%を超えて落ちる
+          const y = S[dropoutKey];
+          let run = -Infinity, drop = false;
+          for (let t = s; t < pk[dropoutKey]; t++) { run = Math.max(run, y[t]); if (y[t] < 0.85 * run && run > 0.15 * y[pk[dropoutKey]]) drop = true; }
+          if (drop) { p.dropout++; bad = true; }
+        }
+        if (bad) p.flags++;
+      });
+    });
+    for (const p of pairs) {
+      p.color = p.flags === 0 ? "green" : p.flags === nW ? "red" : "yellow";
+      p.lag_ms = ((midPeaks[p.to] - midPeaks[p.from]) / fps) * 1000;
+    }
+    const rank = { green: 0, yellow: 1, red: 2 };
+    const color = pairs.reduce((c, p) => (rank[p.color] > rank[c] ? p.color : c), "green");
+    return { pairs, color, peaks: midPeaks };
+  }
+
+  // 撮影のチェック(画像の骨格から)。信頼性に大きく効く条件を知らせる
+  function shootingCheck(img, W, H, minVis = 0.5) {
+    const T = img.length, rate = (j) => img.filter((f) => f[j][3] >= minVis && f[j][1] <= H * 0.99).length / T;
+    const out = [];
+    const toes = Math.min(rate(L_FOOT), rate(R_FOOT)), ankles = Math.min(rate(L_ANKLE), rate(R_ANKLE));
+    if (toes < 0.6 || ankles < 0.6) out.push({ key: "toes", text: `つま先や足首が写っていないコマが多いです(写っている割合 ${Math.round(Math.min(toes, ankles) * 100)}%)。両足のつま先まで入れて撮ると、下半身の判定ができます。` });
+    const leg = (a, b, c) => (rate(a) + rate(b) + rate(c)) / 3, lL = leg(L_KNEE, L_ANKLE, L_FOOT), lR = leg(R_KNEE, R_ANKLE, R_FOOT);
+    if (Math.min(lL, lR) < 0.6 && Math.abs(lL - lR) > 0.25) out.push({ key: "leg", text: `${lL < lR ? "左" : "右"}脚が隠れているコマが多いです。いすや机で脚が隠れない場所で撮ると、腰の判定が安定します。` });
+    const hs = [];
+    for (const f of img) {
+      const ys = f.filter((p) => p[3] >= minVis).map((p) => p[1]);
+      if (ys.length > 10) hs.push(Math.max(...ys) - Math.min(...ys));
+    }
+    if (hs.length && median(hs) < H * 0.35) out.push({ key: "small", text: `人が小さく写っています(画面の高さの約${Math.round((median(hs) / H) * 100)}%)。もう少し近づくか、拡大して推定する設定を使ってください。` });
+    return out;
+  }
+
+  /*
+   * スイングごとの詳しい見方。tech は打つ技術(判定範囲に使う)。shooting は shootingCheck の結果。
+   * 戻り値: スイングごとの {window, energy, rotation, lower, onset, amounts} と、前半・後半のまとめ
+   */
+  function swingDetails(bio, tech, shooting = []) {
+    const fps = bio.fps, n = bio.t.length, hand = bio.hand, mass = bio.body_mass_kg || ASSUMED_MASS;
+    const wi = hand === "right" ? R_WRIST : L_WRIST;
+    const wins = chainWindows(fps);
+    const perW = wins.map((w) => {
+      const ws = w / fps, E = segmentEnergies(bio.pos, fps, hand, mass, ws);
+      return {
+        E,
+        R: {
+          pelvis: derivative(bio.signals.pelvis_yaw, fps, 1, ws).map(Math.abs),
+          trunk: derivative(bio.signals.shoulder_yaw, fps, 1, ws).map(Math.abs),
+          elbow: derivative(bio.signals[`${hand}_elbow`], fps, 1, ws).map(Math.abs),
+          wrist: derivative(bio.pos.map((P) => P[wi]), fps, 1, ws).map(norm3),
+        },
+      };
+    });
+    const mid = perW[Math.floor(perW.length / 2)];
+    // 下半身(足→すね→もも→体幹)は、120fps以上で、つま先まで写り、脚が隠れていないときだけ判定する
+    const lowerReason = fps < 120 ? `フレームレートが${Math.round(fps)}fpsのため(120fps以上が必要)`
+      : shooting.some((c) => c.key === "toes" || c.key === "leg") ? "つま先が写っていないか、脚が隠れているため" : null;
+    const torsoLen = median(bio.pos.map((P) => norm3(sub(midpt(P[L_SHOULDER], P[R_SHOULDER]), midpt(P[L_HIP], P[R_HIP])))));
+    const speedP = derivative(bio.signals.pelvis_yaw, fps, 1).map(Math.abs), speedS = derivative(bio.signals.shoulder_yaw, fps, 1).map(Math.abs);
+    const knee = bio.signals[`${hand}_knee`];
+    const clampI = (i) => Math.max(0, Math.min(n - 1, i));
+
+    const swings = bio.swings.map((sw) => {
+      const win = judgeWindow(sw, fps, n, tech, mid.E.forearm);
+      const energy = judgeChain(perW.map((x) => x.E), ["legs", "trunk", "upper", "forearm"], win, fps, "forearm");
+      const rotation = judgeChain(perW.map((x) => x.R), ["pelvis", "trunk", "elbow", "wrist"], win, fps);
+      const lower = lowerReason ? { color: "na", reason: lowerReason } : judgeChain(perW.map((x) => x.E), ["feet", "shanks", "thighs", "trunk"], win, fps);
+      // 回り始め: 打つ前0.8秒の中で、回転の速さがピークの20%を超えた所
+      const s0 = clampI(sw.impact - Math.round(0.8 * fps)), mg = marginFrames(fps) / fps;
+      const onsetOf = (sp) => {
+        const pk = s0 + argmax(sp.slice(s0, sw.impact + 1));
+        if (sp[pk] < 60) return null; // 回転が小さすぎて測れない
+        let k = pk;
+        while (k > s0 && sp[k] >= 0.2 * sp[pk]) k--;
+        return k;
+      };
+      const oP = onsetOf(speedP), oS = onsetOf(speedS);
+      let onset;
+      if (oP == null || oS == null) onset = { state: "測定不能" };
+      else {
+        const d = (oS - oP) / fps;
+        onset = { state: d < -mg ? "肩が先" : d > mg ? "順番どおり" : "微妙", shoulder_minus_pelvis_s: d };
+      }
+      // 回転の量と、打球後の動き
+      const pre = [s0, sw.impact], post = clampI(sw.impact + Math.round(0.3 * fps));
+      const rng = (y, [a, b]) => ptp(y.slice(a, b + 1));
+      const amounts = {
+        shoulder_turn_deg: rng(bio.signals.shoulder_yaw, pre),
+        pelvis_turn_deg: rng(bio.signals.pelvis_yaw, pre),
+        follow_turn_deg: Math.abs(bio.signals.shoulder_yaw[post] - bio.signals.shoulder_yaw[sw.impact]),
+        knee_after_deg: min(knee.slice(sw.impact, post + 1)),
+        wrist_torso_per_s: sw.peak_speed_mps / torsoLen,
+        energy_peak_j: Object.fromEntries(["legs", "trunk", "upper", "forearm"].map((k) => [k, max(mid.E[k].slice(win[0], win[1] + 1))])),
+      };
+      return { window: win, energy, rotation, lower, onset, amounts };
+    });
+    const half = Math.ceil(swings.length / 2);
+    const reds = (arr) => arr.filter((x) => x.energy.color === "red" || x.rotation.color === "red").length;
+    return {
+      swings, energySeries: mid.E, mass_assumed: !bio.body_mass_kg, torso_len_m: torsoLen,
+      halves: swings.length >= 4 ? { first: { n: half, red: reds(swings.slice(0, half)) }, second: { n: swings.length - half, red: reds(swings.slice(half)) } } : null,
+    };
+  }
+
+  // 同じ動画を2つのモデル(標準と高精度)で解析した結果を見比べ、ピーク時刻の食い違いを探す
+  function compareModels(bioA, detA, bioB, detB) {
+    const rows = [];
+    bioA.swings.forEach((sa, i) => {
+      const j = bioB.swings.findIndex((sb) => Math.abs(sb.impact_time_s - sa.impact_time_s) < 0.1);
+      if (j < 0) { rows.push({ swing: i, matched: false }); return; }
+      const mg = marginFrames(bioA.fps) / bioA.fps, diffs = [];
+      for (const [chain, label] of [["energy", "勢い"], ["rotation", "回転"]]) {
+        const pa = detA.swings[i][chain].peaks, pb = detB.swings[j][chain].peaks;
+        for (const k of Object.keys(pa)) {
+          const d = (pa[k] - sa.impact) / bioA.fps - (pb[k] - bioB.swings[j].impact) / bioB.fps;
+          if (Math.abs(d) > mg) diffs.push({ chain: label, part: k, diff_s: d });
+        }
+      }
+      rows.push({ swing: i, matched: true, diffs, agree: diffs.length === 0 });
+    });
+    return rows;
+  }
+
+  // ------------------------------------------------------------------
+  // 10. ほかの骨格モデル(NLF・SAM 3D Body など)の出力を読み込む
+  //     形式(JSON): { model, video_fps, slow?, start_sec, image_size:[W,H], units:"m"|"mm",
+  //                   joint_names:[...], frames:[ {j2d:[[x,y],...], j3d:[[x,y,z],...], score?:[...]} | null ] }
+  //     j2d は元の動画のピクセル、j3d はカメラ座標(x右・y下・z奥)。関節は名前で MediaPipe の33点に対応づける
+  // ------------------------------------------------------------------
+  const NAME_TO_MP = {
+    nose: [0], head: [0], left_ear: [7], right_ear: [8], left_shoulder: [11], right_shoulder: [12],
+    left_elbow: [13], right_elbow: [14], left_wrist: [15], right_wrist: [16],
+    left_pinky: [17], right_pinky: [18], left_index: [19], right_index: [20], left_hand: [17, 19], right_hand: [18, 20],
+    left_hip: [23], right_hip: [24], left_knee: [25], right_knee: [26], left_ankle: [27], right_ankle: [28],
+    left_heel: [29], right_heel: [30], left_foot_index: [31], right_foot_index: [32], left_foot: [31], right_foot: [32],
+    left_big_toe: [31], right_big_toe: [32], left_toe: [31], right_toe: [32],
+  };
+  function normJointName(s) {
+    let n = String(s).trim().replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    n = n.replace(/^l_/, "left_").replace(/^r_/, "right_").replace(/^l(?=[a-z])/, (m) => (/^l(shoulder|elbow|wrist|hip|knee|ankle|ear|foot|hand|heel|toe|big)/.test(n) ? "left_" : m))
+      .replace(/^r(?=[a-z])/, (m) => (/^r(shoulder|elbow|wrist|hip|knee|ankle|ear|foot|hand|heel|toe|big)/.test(n) ? "right_" : m));
+    return n.replace(/_+/g, "_");
+  }
+  function importExternalPose(json) {
+    const names = json.joint_names || json.jointNames;
+    if (!Array.isArray(json.frames) || !json.frames.length) throw new Error("frames がありません。");
+    const W = json.image_size?.[0], H = json.image_size?.[1];
+    const unit = json.units === "mm" ? 0.001 : 1;
+    let map;
+    if (names) {
+      map = names.map((nm) => NAME_TO_MP[normJointName(nm)] || []);
+      const got = new Set(map.flat());
+      const need = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+      const miss = need.filter((j) => !got.has(j));
+      if (miss.length) throw new Error(`必要な関節が見つかりません(${miss.length}点)。joint_names を確かめてください。`);
+    } else if (json.frames.find((f) => f)?.j3d?.length === 33) map = range(33).map((j) => [j]);
+    else throw new Error("joint_names がありません(33点の MediaPipe 順なら省略できます)。");
+    const img = [], wld = [];
+    for (const f of json.frames) {
+      const I = range(N_LM).map(() => [NaN, NaN, NaN, 0]), Wd = range(N_LM).map(() => [NaN, NaN, NaN, 0]);
+      if (f && f.j3d) {
+        f.j3d.forEach((p, i) => {
+          for (const j of map[i] || []) {
+            const sc = f.score ? f.score[i] : 1, q = f.j2d ? f.j2d[i] : null;
+            Wd[j] = [p[0] * unit, p[1] * unit, p[2] * unit, sc];
+            I[j] = q ? [q[0], q[1], p[2] * unit, sc] : [NaN, NaN, NaN, 0];
+          }
+        });
+        const fill = (dst, src) => { for (const A of [I, Wd]) if (!(A[dst][3] > 0) && A[src][3] > 0) A[dst] = A[src].slice(); };
+        fill(7, 0); fill(8, 0); // 耳がなければ頭で代わりにする
+        for (const [e, w, ix, pk] of [[13, 15, 19, 17], [14, 16, 20, 18]]) // 手がなければ前腕の延長で補う
+          for (const A of [I, Wd]) if (!(A[ix][3] > 0) && A[w][3] > 0 && A[e][3] > 0) {
+            const tip = [0, 1, 2].map((d) => A[w][d] + 0.3 * (A[w][d] - A[e][d]));
+            A[ix] = [...tip, A[w][3]]; A[pk] = [...tip, A[w][3]];
+          }
+        for (const [a, f2] of [[27, 31], [28, 32]]) for (const A of [I, Wd]) if (!(A[f2][3] > 0) && A[a][3] > 0) A[f2] = A[a].slice();
+        // world は腰の中点を原点にそろえる(MediaPipe の world と同じ)
+        const hip = [0, 1, 2].map((d) => 0.5 * (Wd[23][d] + Wd[24][d]));
+        for (const p of Wd) if (p[3] > 0) for (let d = 0; d < 3; d++) p[d] -= hip[d];
+      }
+      img.push(I); wld.push(Wd);
+    }
+    const fileFps = +json.video_fps || +json.fps;
+    if (!fileFps) throw new Error("video_fps(動画のフレームレート)がありません。");
+    return { model: json.model || "external", img, wld, fileFps, slow: +json.slow || null, t0: +json.start_sec || 0, W, H, n: img.length };
+  }
+
   // テスト用の合成スイング(tests/synthetic_pose.py と同じ動き。ノイズなし・急停止なし)。
   // 本物のお手本がないうちの「仮想お手本」に使う。実在の選手のデータではない
-  function virtualModel() {
+  // armLead(秒) を入れると、腕だけを先に動かした(連動が逆の)スイングになる。テスト用
+  function virtualModel({ armLead = 0 } = {}) {
     const fps = 120, T = 600, IMPACTS = [1.0, 3.0], back = 0.45, PX = 500;
     const step = (t, t0, w) => 0.5 * (1 + Math.tanh((t - t0) / w));
     const rotY = (a, v) => [Math.cos(a) * v[0] + Math.sin(a) * v[2], v[1], -Math.sin(a) * v[0] + Math.cos(a) * v[2]];
@@ -744,8 +1061,8 @@
       for (const imp of IMPACTS) {
         pelvis += (35 * Math.PI / 180) * (step(t, imp - 0.15, 0.05) - step(t, imp + back, 0.15));
         shoulder += (50 * Math.PI / 180) * (step(t, imp - 0.10, 0.05) - step(t, imp + back, 0.15));
-        armFwd += (70 * Math.PI / 180) * (step(t, imp - 0.02, 0.04) - step(t, imp + back, 0.15));
-        elbowDeg += 85 * (step(t, imp - 0.05, 0.08) - step(t, imp + back, 0.15));
+        armFwd += (70 * Math.PI / 180) * (step(t, imp - 0.02 - armLead, 0.04) - step(t, imp + back, 0.15));
+        elbowDeg += 85 * (step(t, imp - 0.05 - armLead, 0.08) - step(t, imp + back, 0.15));
       }
       const P = range(N_LM).map(() => [0, 0, 0]);
       P[L_HIP] = rotY(pelvis, [-0.10, 0, 0]); P[R_HIP] = rotY(pelvis, [0.10, 0, 0]);
@@ -771,7 +1088,8 @@
 
   const api = {
     analyzeBiomech, summarize, timeseriesCsv,
-    normalizeSwing, normIndexToTau, compareSwingMetrics, compareFindings, virtualModel, COMPARE_THRESHOLDS, savgol1, findPeaks, smooth, derivative, interpolateNans,
+    normalizeSwing, normIndexToTau, compareSwingMetrics, compareFindings, virtualModel, COMPARE_THRESHOLDS,
+    importExternalPose, normJointName, segmentEnergies, swingDetails, shootingCheck, compareModels, chainWindows, marginFrames, judgeWindow, techKind, COLOR_JA, PART_JA, ASSUMED_MASS, savgol1, findPeaks, smooth, derivative, interpolateNans,
     estimateScaleMPerPx, buildMetricPositions, estimateCom, computeJointAngles, rotationSeries, axisMetrics,
     detectSwings, kineticChain, detectAbruptStops, estimateGrf, symmetryReport,
     CHAIN_ORDER, CHAIN_NAMES_JA, JOINT_NAMES_JA, GRF_NOTES, MIN_FPS_FOR_STOPS, POSTHOC_RULES,

@@ -104,6 +104,18 @@
   input[type=range] { padding: 0; }
   .chk { display: flex; gap: 8px; align-items: center; color: var(--ink); font-size: 15px; margin: 10px 0; }
   .chk input { width: 22px; height: 22px; }
+  .b { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; color: #fff; white-space: nowrap; }
+  .b.green { background: #16a34a; } .b.yellow { background: #ca8a04; } .b.red { background: #dc2626; } .b.na { background: var(--muted); }
+  .seg { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
+  .seg button { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-weight: 600; padding: 4px 8px; }
+  .seg button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .seg button:disabled { opacity: .45; }
+  .scroll { overflow-x: auto; }
+  .scroll table { min-width: 560px; }
+  tr[data-sw] { cursor: pointer; }
+  #judge td:first-child { width: auto; }
+  #judge td, #judge th { text-align: center; }
+  .pairs { font-size: 13px; color: var(--muted); margin: 4px 0; }
   a { color: var(--accent); }
   :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 600px) { table { font-size: 13px; } }
@@ -112,8 +124,8 @@
 <body>
 <header>
   <img src="icon.svg" alt="">
-  <h1>ノビシロチェッカー <span style="font-weight:400;font-size:13px">試作版</span></h1>
-  <a href="../">ノートへ</a>
+  <h1><span id="appName">ノビシロチェッカー</span> <span style="font-weight:400;font-size:13px">試作版</span></h1>
+  <a href="../" id="noteLink" target="_top">ノートへ</a>
 </header>
 <main>
   <section class="card" id="intro">
@@ -125,6 +137,9 @@
       <li>プレイヤーの斜め後方30〜45度から撮る</li>
       <li><b>60fps以上</b>で撮る(iPhone は 設定 → カメラ → ビデオ撮影 で変更、スロー撮影なら120/240fps)。30fpsだと関節の急停止は判定できません</li>
       <li>10秒前後の短い場面にしぼる</li>
+      <li>両足のつま先まで入れる。いすや机で脚が隠れない場所で撮る</li>
+      <li>編集や画面録画をせず、撮ったままの動画を使う。スローで撮ったときは、設定で「スロー撮影の倍率」を選ぶ</li>
+      <li>比べる動画どうしは、同じ角度から撮る</li>
     </ul>
   </section>
 
@@ -147,7 +162,19 @@
       <div><label for="model">骨格推定の精度</label><select id="model"><option value="full">標準(はやい)</option><option value="heavy">高精度(おそい)</option></select></div>
       <div><label for="tech">打つ技術</label><select id="tech"><option>フォアハンドドライブ</option><option>バックハンドドライブ</option><option>フォアハンドロング</option><option>バックハンドショート</option><option>サーブ</option><option>レシーブ</option><option>フットワーク練習</option></select></div>
       <div><label for="view">撮影位置</label><select id="view"><option value="rear_diagonal">斜め後方(30〜45度)</option><option value="side">真横</option><option value="front">正面</option><option value="other">その他</option></select></div>
-      <div><label for="mass">体重(kg・任意)</label><input id="mass" type="number" step="1" min="20" max="200" inputmode="numeric" placeholder="床反力のN換算に使う"></div>
+      <div><label for="mass">体重(kg・任意)</label><input id="mass" type="number" step="1" min="20" max="200" inputmode="numeric" placeholder="床反力・勢いの計算に使う"></div>
+      <div><label for="slow">スロー撮影の倍率</label><select id="slow"><option value="1">スローではない</option><option value="2">2倍スロー</option><option value="4">4倍スロー(120fps相当)</option><option value="8">8倍スロー(240fps相当)</option></select></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="crop" checked><span>人が小さく写っているときは、拡大して推定する</span></label>
+    <label class="chk"><input type="checkbox" id="both"><span>標準と高精度の両方で推定して見比べる(時間が約2倍)</span></label>
+    <div id="extBox" class="hidden">
+      <h3>ほかの骨格モデルのデータ(専用版)</h3>
+      <p class="muted">NLF と SAM 3D Body は、スマホのブラウザでは動きません。Mac などで同じ動画から出した骨格データ(JSON)を読み込むと、MediaPipe の結果とボタンひとつで切り替えて見られます。NLF の重みは非商用の研究用なので、この専用版の中だけで使ってください。</p>
+      <div class="grid2">
+        <div><label class="pick" style="padding:12px">NLF のデータを読み込む<input type="file" accept=".json,application/json" data-ext="nlf"></label></div>
+        <div><label class="pick" style="padding:12px">SAM 3D Body のデータを読み込む<input type="file" accept=".json,application/json" data-ext="sam3d"></label></div>
+      </div>
+      <p class="muted" id="extMsg"></p>
     </div>
     <div class="row" style="margin-top:8px"><button class="btn sub" id="setT0">今の位置を開始に</button><button class="btn sub" id="setT1">今の位置を終了に</button></div>
     <p class="muted" id="rangeInfo"></p>
@@ -158,13 +185,15 @@
   <section id="results" class="hidden">
     <div class="card">
       <h2>3. 結果</h2>
+      <div class="seg hidden" id="modelSwitch" role="group" aria-label="骨格モデルの切り替え"></div>
       <div id="warnings"></div>
       <div class="kpis" id="kpis"></div>
       <div class="row" style="margin-top:10px">
         <button class="btn sub" id="toggleBones">骨格だけ表示</button>
         <button class="btn sub" id="toggleTrail">重心の軌跡: 表示中</button>
+        <button class="btn sub" id="toggleGlow">勢いを光で表示: オフ</button>
       </div>
-      <p class="muted">上の動画を再生すると、骨格と重心の軌跡が重なります。赤い関節は急停止を検出した場面です。</p>
+      <p class="muted">上の動画を再生すると、骨格と重心の軌跡が重なります。骨の色は、そのスイングの連動の判定(緑・黄・赤)です。赤い丸の関節は、急停止を検出した場面です。</p>
       <h3>この結果を保存する</h3>
       <div class="row"><button class="btn sub" data-save="model">お手本として保存</button><button class="btn sub" data-save="self">自分の記録として保存</button></div>
       <div id="saveForm" class="hidden">
@@ -174,6 +203,12 @@
         <div class="row"><button class="btn" id="saveOk">保存</button><button class="btn sub" id="saveCancel">やめる</button></div>
       </div>
       <p class="muted" id="saveMsg"></p>
+    </div>
+
+    <div class="card">
+      <h2>連動の判定(スイングごと)</h2>
+      <p class="muted">緑=はっきりした逆転なし(理想という意味ではありません)、黄=微妙、赤=途切れ(確認する場所の候補で、欠点の診断ではありません)。平滑化の幅を3通り変えて計算し、全部で引っかかれば赤、一部なら黄です。行を押すと、そのスイングに移ります。</p>
+      <div id="judge"></div>
     </div>
 
     <div class="card">
@@ -235,7 +270,7 @@
   </section>
   <section class="card" id="cmpSec">
     <h2>お手本・過去の自分と比べる</h2>
-    <p class="muted">保存した結果どうし、または今の結果と保存した結果を、打球の瞬間をそろえて比べます。記録と動画はこの端末の中だけに保存します。</p>
+    <p class="muted" id="cmpIntro">保存した結果どうし、または今の結果と保存した結果を、打球の瞬間をそろえて比べます。記録と動画はこの端末の中だけに保存します。</p>
     <ul class="lib" id="lib"></ul>
     <div class="grid2">
       <div><label for="cmpA">自分</label><select id="cmpA"></select></div>
@@ -275,22 +310,31 @@
 <script type="module">
 {
 const MP_VER = "1.3.0";
-const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
-const MODEL_URL = (kind) =>
-  `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${kind}/float16/latest/pose_landmarker_${kind}.task`;
+// 公開版と専用版(osamu)の違いはここにまとめる。専用版はビルドのときに window.CHECKER_CONFIG を差し込む
+const CFG = Object.assign({
+  appName: "ノビシロチェッカー", dbName: "nobishiro-checker", prefsKey: "checkerPrefs", noteUrl: "../",
+  mpBase: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`,
+  modelUrl: "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_{kind}/float16/latest/pose_landmarker_{kind}.task",
+  externalModels: false,
+}, window.CHECKER_CONFIG || {});
+const MP_BASE = CFG.mpBase;
+const MODEL_URL = (kind) => CFG.modelUrl.replace(/\{kind\}/g, kind);
 const B = window.Biomech;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+document.title = CFG.appName; $("appName").textContent = CFG.appName; $("noteLink").href = CFG.noteUrl;
+document.querySelector('meta[name="apple-mobile-web-app-title"]')?.setAttribute("content", CFG.appName);
 
 const video = $("video"), overlay = $("overlay"), stage = $("stage");
 let fileName = "", currentFile = null, detectedFps = null, result = null, showTrail = true;
-let mp = null, landmarker = null, landmarkerKind = null, tsBase = 0;
+let mp = null, tsBase = 0, glowOn = false, models = {}, active = null;
+const landmarkers = {};
 
 // 設定は端末に覚えておく(なくても動く)
-const PREF_KEYS = ["hand", "fpsSel", "model", "mass", "tech", "view", "level"];
-try { const p = JSON.parse(localStorage.getItem("checkerPrefs") || "{}"); for (const k of PREF_KEYS) if (p[k] != null) $(k).value = p[k]; } catch {}
-const savePrefs = () => { try { localStorage.setItem("checkerPrefs", JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, $(k).value])))); } catch {} };
+const PREF_KEYS = ["hand", "fpsSel", "model", "mass", "tech", "view", "level", "slow"];
+try { const p = JSON.parse(localStorage.getItem(CFG.prefsKey) || "{}"); for (const k of PREF_KEYS) if (p[k] != null) $(k).value = p[k]; } catch {}
+const savePrefs = () => { try { localStorage.setItem(CFG.prefsKey, JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, $(k).value])))); } catch {} };
 PREF_KEYS.forEach((k) => $(k).addEventListener("change", () => { savePrefs(); if (result) buildPrompt(); }));
 $("noteMemo").addEventListener("input", () => result && buildPrompt());
 
@@ -302,7 +346,7 @@ $("file").addEventListener("change", async (e) => {
   if (!f) return;
   fileName = f.name;
   currentFile = f;
-  result = null;
+  result = null; models = {}; active = null;
   $("results").classList.add("hidden");
   video.src = URL.createObjectURL(f);
   await new Promise((r) => video.addEventListener("loadedmetadata", r, { once: true }));
@@ -347,11 +391,13 @@ async function detectFps() {
 
 const analysisFps = () => ($("fpsSel").value === "auto" ? detectedFps || 30 : +$("fpsSel").value);
 function updateRange() {
-  const t0 = +$("t0").value, t1 = +$("t1").value, fps = analysisFps();
+  const t0 = +$("t0").value, t1 = +$("t1").value, fps = analysisFps(), slow = +$("slow").value || 1;
   const n = Math.max(0, Math.round((t1 - t0) * fps));
-  $("rangeInfo").textContent = `${(t1 - t0).toFixed(1)}秒 × ${fps}fps = ${n}コマを解析します。` + (n > 2400 ? "コマ数が多いと時間がかかります。範囲を短くするのがおすすめです。" : "");
+  $("rangeInfo").textContent = `${(t1 - t0).toFixed(1)}秒 × ${fps}fps = ${n}コマを解析します。` +
+    (slow > 1 ? `スロー${slow}倍なので、実際の時間では${fps * slow}fps相当として計算します。` : "") +
+    (n > 2400 ? "コマ数が多いと時間がかかります。範囲を短くするのがおすすめです。" : "");
 }
-["t0", "t1", "fpsSel"].forEach((k) => $(k).addEventListener("input", updateRange));
+["t0", "t1", "fpsSel", "slow"].forEach((k) => $(k).addEventListener("input", updateRange));
 $("setT0").addEventListener("click", () => { $("t0").value = video.currentTime.toFixed(2); updateRange(); });
 $("setT1").addEventListener("click", () => { $("t1").value = video.currentTime.toFixed(2); updateRange(); });
 
@@ -359,16 +405,17 @@ $("setT1").addEventListener("click", () => { $("t1").value = video.currentTime.t
 // 骨格推定(MediaPipe PoseLandmarker)。1コマずつ動画を送って推定する
 // ------------------------------------------------------------------
 async function getLandmarker(kind) {
-  if (landmarker && landmarkerKind === kind) return landmarker;
+  if (landmarkers[kind]) return landmarkers[kind];
   progress(0, "骨格推定のモデルを読み込んでいます(初回は数十秒かかります)…");
   if (!mp) mp = await import(`${MP_BASE}/vision_bundle.mjs`);
   const fileset = await mp.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
   const opts = (delegate) => ({ baseOptions: { modelAssetPath: MODEL_URL(kind), delegate }, runningMode: "VIDEO", numPoses: 2,
     minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
-  try { landmarker = await mp.PoseLandmarker.createFromOptions(fileset, opts("GPU")); }
-  catch { landmarker = await mp.PoseLandmarker.createFromOptions(fileset, opts("CPU")); }
-  landmarkerKind = kind;
-  return landmarker;
+  let lm;
+  try { lm = await mp.PoseLandmarker.createFromOptions(fileset, opts("GPU")); }
+  catch { lm = await mp.PoseLandmarker.createFromOptions(fileset, opts("CPU")); }
+  landmarkers[kind] = lm;
+  return lm;
 }
 
 function seekTo(t) {
@@ -393,57 +440,117 @@ function pickLargest(res) {
   return best;
 }
 
+// 人が小さく写っているときは、まわりを切り出して拡大してから推定する(引き継ぎの方法)
+async function findCrop(lm, t0, t1, W, H) {
+  const boxes = [];
+  for (let i = 0; i < 8; i++) {
+    await seekTo(t0 + ((t1 - t0) * (i + 0.5)) / 8);
+    tsBase += 50;
+    const res = lm.detectForVideo(video, tsBase), k = res.landmarks.length ? pickLargest(res) : -1;
+    if (k < 0) continue;
+    const pts = res.landmarks[k].filter((p) => (p.visibility ?? 1) > 0.3);
+    if (pts.length < 8) continue;
+    boxes.push([Math.min(...pts.map((p) => p.x)) * W, Math.min(...pts.map((p) => p.y)) * H, Math.max(...pts.map((p) => p.x)) * W, Math.max(...pts.map((p) => p.y)) * H]);
+  }
+  if (!boxes.length) return null;
+  const x0 = Math.min(...boxes.map((b) => b[0])), y0 = Math.min(...boxes.map((b) => b[1]));
+  const x1 = Math.max(...boxes.map((b) => b[2])), y1 = Math.max(...boxes.map((b) => b[3]));
+  if (y1 - y0 > H * 0.5) return null; // 十分に大きく写っている
+  const ch = Math.min(H, (y1 - y0) * 1.6), cw = Math.min(W, Math.max((x1 - x0) * 1.6, ch * 0.75));
+  const x = Math.max(0, Math.min(W - cw, (x0 + x1) / 2 - cw / 2)), y = Math.max(0, Math.min(H - ch, (y0 + y1) / 2 - ch / 2));
+  return { x, y, w: cw, h: ch };
+}
+async function extract(lm, t0, n, fileFps, W, H, crop, label, pFrom, pTo) {
+  const NAN = () => Array.from({ length: 33 }, () => [NaN, NaN, NaN, NaN]);
+  let canvas = null, cg = null;
+  if (crop) {
+    const sc = Math.min(3, 960 / crop.h);
+    canvas = document.createElement("canvas");
+    canvas.width = Math.round(crop.w * sc); canvas.height = Math.round(crop.h * sc);
+    cg = canvas.getContext("2d");
+  }
+  const img = [], wld = [], started = performance.now();
+  for (let i = 0; i < n; i++) {
+    if (cancelRun) throw new Error("中止しました。");
+    await seekTo(t0 + i / fileFps);
+    tsBase += 1000 / fileFps;
+    let src = video, ox = 0, oy = 0, sw = W, sh = H;
+    if (crop) { cg.drawImage(video, crop.x, crop.y, crop.w, crop.h, 0, 0, canvas.width, canvas.height); src = canvas; ox = crop.x; oy = crop.y; sw = crop.w; sh = crop.h; }
+    const res = lm.detectForVideo(src, tsBase);
+    const k = res.landmarks.length ? pickLargest(res) : -1;
+    if (k < 0) { img.push(NAN()); wld.push(NAN()); }
+    else {
+      img.push(res.landmarks[k].map((p) => [ox + p.x * sw, oy + p.y * sh, p.z * sw, p.visibility ?? 1]));
+      wld.push(res.worldLandmarks[k].map((p) => [p.x, p.y, p.z, p.visibility ?? 1]));
+    }
+    drawSkeleton2d(img[i], null, false);
+    if (i % 3 === 0 || i === n - 1) {
+      const el = (performance.now() - started) / 1000, rest = (el / (i + 1)) * (n - i - 1);
+      progress(pFrom + ((pTo - pFrom) * (i + 1)) / n, `${label}: 骨格を推定しています ${i + 1} / ${n}コマ(残り約${Math.ceil(rest)}秒)`);
+    }
+  }
+  return { img, wld };
+}
+
 let cancelRun = false;
 $("run").addEventListener("click", async () => {
   if ($("run").dataset.busy) { cancelRun = true; return; }
   const t0 = Math.max(0, +$("t0").value), t1 = Math.min(video.duration, +$("t1").value);
-  const fps = analysisFps(), n = Math.round((t1 - t0) * fps);
+  const fileFps = analysisFps(), slow = +$("slow").value || 1, n = Math.round((t1 - t0) * fileFps);
   if (!(n >= 10)) { progress(0, "解析する範囲が短すぎます。開始と終了を確かめてください。"); $("prog").classList.remove("hidden"); return; }
   $("prog").classList.remove("hidden");
   $("run").dataset.busy = "1"; $("run").textContent = "中止する"; cancelRun = false;
   video.pause();
   try {
-    const lm = await getLandmarker($("model").value);
-    const W = video.videoWidth, H = video.videoHeight;
-    const NAN = () => Array.from({ length: 33 }, () => [NaN, NaN, NaN, NaN]);
-    const img = [], wld = [];
-    const started = performance.now();
-    for (let i = 0; i < n; i++) {
-      if (cancelRun) throw new Error("中止しました。");
-      await seekTo(t0 + i / fps);
-      tsBase += 1000 / fps;
-      const res = lm.detectForVideo(video, tsBase);
-      const k = res.landmarks.length ? pickLargest(res) : -1;
-      if (k < 0) { img.push(NAN()); wld.push(NAN()); }
-      else {
-        img.push(res.landmarks[k].map((p) => [p.x * W, p.y * H, p.z * W, p.visibility ?? 1]));
-        wld.push(res.worldLandmarks[k].map((p) => [p.x, p.y, p.z, p.visibility ?? 1]));
-      }
-      drawSkeleton2d(img[i], null, false);
-      if (i % 3 === 0 || i === n - 1) {
-        const el = (performance.now() - started) / 1000, rest = (el / (i + 1)) * (n - i - 1);
-        progress((i + 1) / n, `骨格を推定しています ${i + 1} / ${n}コマ(残り約${Math.ceil(rest)}秒)`);
-      }
+    const kind = $("model").value, W = video.videoWidth, H = video.videoHeight, started = performance.now();
+    const lm = await getLandmarker(kind);
+    let crop = null;
+    if ($("crop").checked) { progress(0, "人の大きさを確かめています…"); crop = await findCrop(lm, t0, t1, W, H); }
+    const both = $("both").checked, lbl = (k) => (k === "heavy" ? "高精度" : "標準");
+    const main = await extract(lm, t0, n, fileFps, W, H, crop, lbl(kind), 0, both ? 0.5 : 1);
+    let alt = null;
+    if (both) {
+      const other = kind === "heavy" ? "full" : "heavy";
+      alt = await extract(await getLandmarker(other), t0, n, fileFps, W, H, crop, lbl(other), 0.5, 1);
+      alt.kind = other;
     }
     progress(1, "数値を計算しています…");
     await new Promise((r) => setTimeout(r, 30));
-    finishAnalysis(img, wld, fps, t0);
-    progress(1, `解析が終わりました(${n}コマ、${((performance.now() - started) / 1000).toFixed(0)}秒)。`);
+    finishAnalysis(main.img, main.wld, fileFps * slow, t0, { fileFps, crop, kind, alt });
+    progress(1, `解析が終わりました(${n}コマ${both ? "×2" : ""}、${((performance.now() - started) / 1000).toFixed(0)}秒)${crop ? "。人が小さく写っていたので、拡大して推定しました" : ""}。`);
   } catch (err) {
     progress(0, (err && err.message) || "解析できませんでした。");
   } finally {
     delete $("run").dataset.busy; $("run").textContent = "解析する";
   }
 });
-function finishAnalysis(img, wld, fps, t0) {
-  const mass = +$("mass").value || null;
+
+const MODEL_LABEL = { full: "MediaPipe(標準)", heavy: "MediaPipe(高精度)", nlf: "NLF", sam3d: "SAM 3D Body" };
+function buildModel(key, img, wld, fps, fileFps, t0, W, H) {
+  const mass = +$("mass").value || null, tech = $("tech").value;
   const bio = B.analyzeBiomech(img, wld, fps, { hand: $("hand").value, bodyMassKg: mass });
   const px = B.interpolateNans(img.map((f) => f.map((p) => (p[3] >= 0.3 ? [p[0], p[1]] : [NaN, NaN]))));
-  result = { bio, img, wld, fps, t0, n: img.length, px, comPx: B.estimateCom(px.map((f) => f.map((p) => [p[0], p[1], 0]))),
-    meta: { tech: $("tech").value, view: $("view").value, hand: $("hand").value, fileName, fileSize: currentFile?.size ?? 0,
-      duration: video.duration, videoW: video.videoWidth, videoH: video.videoHeight } };
-  showResults();
+  const shooting = B.shootingCheck(img, W, H);
+  return {
+    key, label: MODEL_LABEL[key] || key, bio, img, wld, fps, fileFps, t0, n: img.length, px,
+    comPx: B.estimateCom(px.map((f) => f.map((p) => [p[0], p[1], 0]))), shooting, det: B.swingDetails(bio, tech, shooting),
+    meta: { tech, view: $("view").value, hand: $("hand").value, fileName, fileSize: currentFile?.size ?? 0, fileType: currentFile?.type || "",
+      duration: video.duration, videoW: W, videoH: H, slow: fps / fileFps },
+  };
+}
+function finishAnalysis(img, wld, fps, t0, o = {}) {
+  const fileFps = o.fileFps || fps, W = video.videoWidth || 1280, H = video.videoHeight || 720, kind = o.kind || "full";
+  // 外から読み込んだモデル(NLF など)は残し、MediaPipe の結果だけ入れ替える
+  delete models.full; delete models.heavy;
+  models[kind] = buildModel(kind, img, wld, fps, fileFps, t0, W, H);
+  models[kind].crop = o.crop || null;
+  if (o.alt) models[o.alt.kind] = buildModel(o.alt.kind, o.alt.img, o.alt.wld, fps, fileFps, t0, W, H);
+  setActive(kind, true);
   refreshSources();
+}
+function setActive(key, scroll) {
+  active = key; result = models[key];
+  showResults(scroll);
 }
 function progress(f, text) { $("progBar").style.width = `${Math.round(f * 100)}%`; $("progText").textContent = text; }
 
@@ -477,18 +584,49 @@ function drawSkeleton2d(frame, frameIdx, withExtras) {
       const c = result.comPx[frameIdx]; g.fillStyle = "#FFD54A"; g.beginPath(); g.arc(c[0] * sx, c[1] * sy, 6, 0, 7); g.fill();
     }
   }
-  g.lineWidth = 3; g.strokeStyle = "rgba(255,255,255,.9)";
-  for (const [a, b] of BONES) if (ok(a) && ok(b)) { g.beginPath(); g.moveTo(...P(a)); g.lineTo(...P(b)); g.stroke(); }
+  const style = withExtras && result ? boneStyle(frameIdx) : null;
+  g.lineCap = "round";
+  for (const [a, b] of BONES) if (ok(a) && ok(b)) {
+    const st = style ? style(a, b) : { c: "rgba(255,255,255,.9)", w: 3, glow: 0 };
+    g.strokeStyle = st.c; g.lineWidth = st.w; g.shadowColor = st.c; g.shadowBlur = st.glow;
+    g.beginPath(); g.moveTo(...P(a)); g.lineTo(...P(b)); g.stroke();
+  }
+  g.shadowBlur = 0;
   for (const j of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
     if (!ok(j)) continue;
     g.fillStyle = hot.has(j) ? "#e11d48" : "#5cc8e0";
     g.beginPath(); g.arc(...P(j), hot.has(j) ? 9 : 4.5, 0, 7); g.fill();
   }
 }
-const frameAt = (time) => (result ? Math.max(0, Math.min(result.n - 1, Math.round((time - result.t0) * result.fps))) : 0);
+// 骨の色: そのスイングの勢いの連動の判定(体幹=下半身→体幹、上腕=体幹→上腕、前腕=上腕→前腕)。光: 部位の勢いの大きさ
+const JUDGE_RGB = { green: "34,197,94", yellow: "234,179,8", red: "239,68,68" };
+function boneGroup(a, b) {
+  const set = new Set([a, b]), has = (...js) => js.every((j) => set.has(j));
+  const R = result.bio.hand === "right";
+  if ([23, 24, 25, 26, 27, 28, 31, 32].includes(a) && [25, 26, 27, 28, 31, 32].includes(b)) return "legs";
+  if (has(11, 12) || has(23, 24) || has(11, 23) || has(12, 24) || has(7, 8)) return "trunk";
+  if (R ? has(12, 14) : has(11, 13)) return "upper";
+  if (R ? has(14, 16) || has(16, 20) : has(13, 15) || has(15, 19)) return "forearm";
+  return "other";
+}
+function boneStyle(k) {
+  const det = result.det, E = det.energySeries;
+  const sw = det.swings.find((s) => k >= s.window[0] && k <= s.window[1]);
+  const pairOf = { trunk: 0, upper: 1, forearm: 2 };
+  const maxE = {};
+  return (a, b) => {
+    const grp = boneGroup(a, b);
+    const col = sw && pairOf[grp] != null ? sw.energy.pairs[pairOf[grp]].color : null;
+    let e = 0;
+    if (glowOn && E[grp]) { maxE[grp] ??= Math.max(...E[grp]) || 1; e = Math.min(1, E[grp][k] / maxE[grp]); }
+    const rgb = col ? JUDGE_RGB[col] : e > 0.05 ? "255,236,170" : "255,255,255";
+    return { c: `rgba(${rgb},${col ? 0.85 : 0.5 + 0.4 * e})`, w: 3 + 4 * e, glow: 24 * e };
+  };
+}
+const frameAt = (time) => (result ? Math.max(0, Math.min(result.n - 1, Math.round((time - result.t0) * result.fileFps))) : 0);
 function renderAt() {
   if (!result) return;
-  const inRange = video.currentTime >= result.t0 - 0.05 && video.currentTime <= result.t0 + result.n / result.fps + 0.05;
+  const inRange = video.currentTime >= result.t0 - 0.05 && video.currentTime <= result.t0 + result.n / result.fileFps + 0.05;
   const k = frameAt(video.currentTime);
   drawSkeleton2d(inRange ? result.px[k] : null, k, true);
   draw3d(k);
@@ -500,6 +638,7 @@ $("toggleBones").addEventListener("click", () => {
   const on = stage.classList.toggle("bones");
   $("toggleBones").textContent = on ? "動画も表示" : "骨格だけ表示";
 });
+$("toggleGlow").addEventListener("click", () => { glowOn = !glowOn; $("toggleGlow").textContent = `勢いを光で表示: ${glowOn ? "オン" : "オフ"}`; renderAt(); });
 $("toggleTrail").addEventListener("click", () => { showTrail = !showTrail; $("toggleTrail").textContent = `重心の軌跡: ${showTrail ? "表示中" : "非表示"}`; renderAt(); });
 
 // ------------------------------------------------------------------
@@ -553,12 +692,14 @@ function draw3d(k) {
 // ------------------------------------------------------------------
 let chartDefs = [];
 function setupCharts() {
-  const S = result.bio.signals, side = result.bio.hand;
+  const S = result.bio.signals, side = result.bio.hand, E = result.det.energySeries;
   chartDefs = [
     { title: "手首の速さ", unit: "m/s", series: [{ y: S.wrist_speed, c: "--s1", n: "手首" }] },
     { title: "関節の角度", unit: "°", series: [{ y: S[`${side}_elbow`], c: "--s1", n: "肘" }, { y: S[`${side}_shoulder`], c: "--s2", n: "肩" }, { y: S[`${side}_knee`], c: "--s3", n: "膝" }] },
     { title: "体の回転", unit: "°", series: [{ y: S.pelvis_yaw, c: "--s1", n: "骨盤" }, { y: S.shoulder_yaw, c: "--s2", n: "肩" }, { y: S.twist, c: "--s4", n: "捻り(肩-骨盤)" }] },
     { title: "床反力(推定)", unit: "体重比", series: [{ y: S.grf_vertical_ratio, c: "--s1", n: "上下" }, { y: S.grf_horizontal_ratio, c: "--s4", n: "水平" }] },
+    { title: `部位の勢い(運動エネルギー${result.det.mass_assumed ? "・体重65kgと仮定した目安" : ""})`, unit: "J", series: [
+      { y: E.legs, c: "--s3", n: "下半身" }, { y: E.trunk, c: "--s1", n: "体幹・頭" }, { y: E.upper, c: "--s4", n: "上腕" }, { y: E.forearm, c: "--s2", n: "前腕・手" }] },
   ];
   $("charts").innerHTML = chartDefs.map((d, i) => `<h3>${esc(d.title)}(${esc(d.unit)})</h3>
     <div class="legend">${d.series.map((s) => `<span><i style="background:var(${s.c})"></i>${esc(s.n)}</span>`).join("")}</div>
@@ -566,7 +707,7 @@ function setupCharts() {
   document.querySelectorAll("#charts .chart").forEach((c) => c.addEventListener("click", (e) => {
     const r = c.getBoundingClientRect(), pad = 34;
     const f = Math.max(0, Math.min(1, (e.clientX - r.left - pad) / (r.width - pad - 6)));
-    video.currentTime = result.t0 + f * (result.n - 1) / result.fps;
+    video.currentTime = result.t0 + (f * (result.n - 1)) / result.fileFps;
   }));
 }
 function drawCharts(k) {
@@ -596,20 +737,23 @@ function drawCharts(k) {
 // ------------------------------------------------------------------
 // 結果の表示
 // ------------------------------------------------------------------
-function showResults() {
+function showResults(scroll = true) {
   const bio = result.bio, rows = B.summarize(bio);
   $("results").classList.remove("hidden");
+  renderModelSwitch();
   const w = [];
+  if (result.fps !== result.fileFps) w.push(`<div class="note">スロー${(result.fps / result.fileFps).toFixed(0)}倍の動画として、実際の時間では${Math.round(result.fps)}fps相当で計算しています。</div>`);
+  for (const c of result.shooting) w.push(`<div class="note">${esc(c.key === "small" && result.crop ? "人が小さく写っていたので、拡大して推定しました。もう少し近づいて撮ると、さらに安定します。" : c.text)}</div>`);
   if (bio.fps < B.MIN_FPS_FOR_STOPS) w.push(`<div class="note risk">${bio.fps}fpsの動画のため、関節の急停止は判定していません。速さのピークも鈍くなります。60fps以上で撮り直すと、怪我につながる動きを見つけやすくなります。</div>`);
   if (bio.valid_ratio < 0.8) w.push(`<div class="note">主要な関節が見えているコマが${Math.round(bio.valid_ratio * 100)}%です。全身が映るように撮ると数値が安定します。</div>`);
   if (!bio.swings.length) w.push(`<div class="note">スイングを検出できませんでした。手首の速さが小さいか、範囲が短い可能性があります。</div>`);
   $("warnings").innerHTML = w.join("");
 
   const twist = rows.find((r) => r.項目.startsWith("体幹の捻り"));
-  const scores = bio.swings.map((s) => s.chain.score);
+  const ec = result.det.swings.map((s) => s.energy.color), cnt = (c) => ec.filter((x) => x === c).length;
   const kpis = [
     [bio.swings.length, "検出したスイング"],
-    [scores.length ? `${scores.filter((x) => x === 1).length}/${scores.length}` : "—", "連鎖の順序どおりのスイング"],
+    [ec.length ? `${cnt("green")}/${cnt("yellow")}/${cnt("red")}` : "—", "勢いの連動 緑/黄/赤"],
     [bio.fps >= B.MIN_FPS_FOR_STOPS ? bio.abrupt_stops.length : "未判定", "関節の急停止"],
     [`${twist.値}°`, `体幹の捻りの最大 <span class="tag ${esc(twist.判定)}">${esc(twist.判定)}</span>`],
   ];
@@ -631,11 +775,57 @@ function showResults() {
   }).join("")}</tbody></table>`;
   $("grfNotes").textContent = "床反力: " + B.GRF_NOTES.join(" ");
 
+  renderJudge();
   setupCharts();
   buildPrompt();
-  video.currentTime = result.t0;
+  if (scroll) { video.currentTime = result.t0; $("results").scrollIntoView({ behavior: "smooth" }); }
   renderAt();
-  $("results").scrollIntoView({ behavior: "smooth" });
+}
+
+const badge = (c) => `<span class="b ${c}">${B.COLOR_JA[c]}</span>`;
+function renderJudge() {
+  const d = result.det, bio = result.bio, fmt0 = (v) => (Number.isFinite(v) ? v.toFixed(0) : "—");
+  if (!d.swings.length) { $("judge").innerHTML = `<p class="muted">スイングが検出されていません。</p>`; return; }
+  const pairTxt = (ch) => ch.pairs.map((p) => `${B.PART_JA[p.from]}→${B.PART_JA[p.to]} ${B.COLOR_JA[p.color]}(${p.lag_ms.toFixed(0)}ms)`).join(" ・ ");
+  let h = `<table><thead><tr><th>スイング</th><th>勢い</th><th>回転</th><th>下半身</th><th>回り始め</th></tr></thead><tbody>${d.swings.map((s, i) => `
+    <tr data-sw="${i}"><td>#${i + 1}<br><span class="muted">${(result.t0 + bio.swings[i].impact / result.fileFps).toFixed(2)}秒</span></td>
+    <td>${badge(s.energy.color)}</td><td>${badge(s.rotation.color)}</td>
+    <td>${s.lower.color === "na" ? `<span class="b na">不能</span>` : badge(s.lower.color)}</td>
+    <td>${esc(s.onset.state)}${s.onset.shoulder_minus_pelvis_s != null ? `<br><span class="muted">${(s.onset.shoulder_minus_pelvis_s * 1000).toFixed(0)}ms</span>` : ""}</td></tr>`).join("")}</tbody></table>
+    <p class="muted">勢い=下半身→体幹→上腕→前腕・手、回転=骨盤→肩→肘→手首、下半身=足→すね→もも→体幹。回り始めの ms は「肩が回り始めた時刻 − 腰が回り始めた時刻」(マイナスは肩が先)。</p>
+    <h3>部位ごとのピークの間隔</h3>${d.swings.map((s, i) => `<p class="pairs"><b>#${i + 1}</b> 勢い: ${esc(pairTxt(s.energy))}<br>回転: ${esc(pairTxt(s.rotation))}</p>`).join("")}`;
+  const na = d.swings.find((s) => s.lower.reason);
+  if (na) h += `<p class="muted">下半身からの連動は「判定不能」です: ${esc(na.lower.reason)}。</p>`;
+  if (d.halves) h += `<p>前半 ${d.halves.first.n}本のうち赤 <b>${d.halves.first.red}</b>本、後半 ${d.halves.second.n}本のうち赤 <b>${d.halves.second.red}</b>本${d.halves.second.red > d.halves.first.red ? "。後半に途切れが増えています(疲れの目安になることがあります)" : ""}。</p>`;
+  h += `<h3>回転の量と打球後の動き</h3><table><thead><tr><th>スイング</th><th>肩の回転</th><th>腰の回転</th><th>打球後の肩</th><th>打球後のひざ角</th><th>手首(胴長/秒)</th></tr></thead><tbody>${d.swings.map((s, i) => `
+    <tr data-sw="${i}"><td>#${i + 1}</td><td class="v">${fmt0(s.amounts.shoulder_turn_deg)}°</td><td class="v">${fmt0(s.amounts.pelvis_turn_deg)}°</td><td class="v">${fmt0(s.amounts.follow_turn_deg)}°</td><td class="v">${fmt0(s.amounts.knee_after_deg)}°</td><td class="v">${s.amounts.wrist_torso_per_s.toFixed(1)}</td></tr>`).join("")}</tbody></table>`;
+  h += `<p class="muted">打球後のひざ角は小さいほど深く曲がっています。手首の最高速度は、体の大きさをならすため胴の長さで割っています。</p>`;
+  if (d.mass_assumed) h += `<p class="muted">体重が入っていないので、勢い(運動エネルギー)は体重65kgと仮定した目安です。</p>`;
+  // モデルどうしの見比べ
+  const others = Object.values(models).filter((m) => m.key !== result.key);
+  for (const m of others) {
+    const rows = B.compareModels(result.bio, result.det, m.bio, m.det);
+    h += `<h3>${esc(result.label)} と ${esc(m.label)} の見比べ</h3><table><thead><tr><th>スイング</th><th>ピーク時刻</th></tr></thead><tbody>${rows.map((r) => `<tr><td>#${r.swing + 1}</td><td>${
+      !r.matched ? `<span class="muted">${esc(m.label)} では、このスイングが見つかりません</span>`
+      : r.agree ? `<span class="b green">一致</span>`
+      : `<span class="b yellow">食い違いあり</span> <span class="muted">${esc(r.diffs.map((x) => `${x.chain}の${B.PART_JA[x.part] || x.part} ${(x.diff_s * 1000).toFixed(0)}ms`).join("、"))}</span>`}</td></tr>`).join("")}</tbody></table>
+      <p class="muted">食い違いがある所は、モデルによって結果が変わるため、判定の信頼度が低いと考えてください。</p>`;
+  }
+  $("judge").innerHTML = h;
+  $("judge").querySelectorAll("tr[data-sw]").forEach((tr) => tr.addEventListener("click", () => {
+    const sw = result.bio.swings[+tr.dataset.sw];
+    video.currentTime = Math.max(0, result.t0 + (sw.impact - Math.round(0.5 * result.fps)) / result.fileFps);
+    stage.scrollIntoView({ behavior: "smooth" });
+  }));
+}
+// 骨格モデルの切り替え(標準・高精度・NLF・SAM 3D Body)
+function renderModelSwitch() {
+  const keys = ["full", "heavy", "nlf", "sam3d"].filter((k) => models[k] || (CFG.externalModels && (k === "nlf" || k === "sam3d")));
+  const box = $("modelSwitch");
+  if (keys.length < 2) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  box.innerHTML = keys.map((k) => `<button data-model="${k}" class="${k === active ? "on" : ""}" ${models[k] ? "" : "disabled"} aria-pressed="${k === active}">${esc(MODEL_LABEL[k])}${models[k] ? "" : "<br><span style='font-weight:400;font-size:12px'>未読み込み</span>"}</button>`).join("");
+  box.querySelectorAll("button[data-model]").forEach((b) => b.addEventListener("click", () => models[b.dataset.model] && setActive(b.dataset.model, false)));
 }
 
 // ------------------------------------------------------------------
@@ -653,14 +843,18 @@ function buildPrompt() {
 - 技術: ${$("tech").value}
 - 利き手: ${bio.hand === "right" ? "右" : "左"}
 - レベル: ${$("level").value}
-- 動画: ${bio.fps}fps、${(result.n / bio.fps).toFixed(1)}秒、撮影はプレイヤーの斜め後方から
+- 動画: ${Math.round(bio.fps)}fps相当、${(result.n / bio.fps).toFixed(1)}秒、撮影位置: ${({ rear_diagonal: "斜め後方", side: "真横", front: "正面", other: "その他" })[$("view").value]}
 ${memo ? `- 練習ノートのメモ: ${memo}\n` : ""}
 【数値(1台のカメラからの推定値)】
 ${pick(["品質", "スイング", "連動性", "負担", "軸", "脱力"])}
 ${pick(["床反力"])}
 
+【連動の判定(緑=逆転なし/黄=微妙/赤=途切れ。確認する場所の候補で、欠点の診断ではない)】
+${result.det.swings.map((s, i) => `- #${i + 1}: 勢い ${B.COLOR_JA[s.energy.color]}(${s.energy.pairs.map((p) => `${B.PART_JA[p.from]}→${B.PART_JA[p.to]} ${p.lag_ms.toFixed(0)}ms`).join(", ")})、回転 ${B.COLOR_JA[s.rotation.color]}、回り始め ${s.onset.state}、肩の回転 ${s.amounts.shoulder_turn_deg.toFixed(0)}°、腰の回転 ${s.amounts.pelvis_turn_deg.toFixed(0)}°、打球後の肩 ${s.amounts.follow_turn_deg.toFixed(0)}°、打球後のひざ角 ${s.amounts.knee_after_deg.toFixed(0)}°、手首 ${s.amounts.wrist_torso_per_s.toFixed(1)}胴長/秒`).join("\n") || "- スイングなし"}
+- 骨格モデル: ${result.label}${result.shooting.length ? "\n- 撮影の注意: " + result.shooting.map((c) => c.text).join(" ") : ""}
+
 【見てほしい点】
-1. 体の回転の順番(骨盤 → 体幹 → 肘 → 手首)
+1. 体の回転の順番(骨盤 → 体幹 → 肘 → 手首)と、勢いが下半身から手先へ伝わっているか
 2. 関節への負担(急停止・捻り)
 3. 重心と軸の安定
 
@@ -686,68 +880,74 @@ function download(name, text, type) {
 const baseName = () => (fileName.replace(/\.[^.]+$/, "") || "checker");
 $("dlCsv").addEventListener("click", () => download(`${baseName()}_timeseries.csv`, B.timeseriesCsv(result.bio), "text/csv"));
 $("dlJson").addEventListener("click", () => download(`${baseName()}_landmarks.json`,
-  JSON.stringify({ fps: result.fps, start_sec: result.t0, image: result.img, world: result.wld }, (k, v) => (typeof v === "number" && !Number.isFinite(v) ? null : v)), "application/json"));
+  JSON.stringify({ model: result.label, fps: result.fps, video_fps: result.fileFps, start_sec: result.t0, image: result.img, world: result.wld }, (k, v) => (typeof v === "number" && !Number.isFinite(v) ? null : v)), "application/json"));
 
 
 // ------------------------------------------------------------------
 // 保存(IndexedDB。端末の中だけ)
 // ------------------------------------------------------------------
-const DB_NAME = "nobishiro-checker", STORE = "records";
 const VIEW_JA = { rear_diagonal: "斜め後方", side: "真横", front: "正面", other: "その他" };
-function db() {
+// --- 端末の中(IndexedDB) ---
+function idb(name) {
   return new Promise((resolve, reject) => {
-    const r = indexedDB.open(DB_NAME, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE, { keyPath: "id" });
+    const r = indexedDB.open(name, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("records", { keyPath: "id" });
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
   });
 }
-async function dbDo(mode, fn) {
-  const d = await db();
+async function idbDo(name, mode, fn) {
+  const d = await idb(name);
   return new Promise((resolve, reject) => {
-    const tx = d.transaction(STORE, mode), req = fn(tx.objectStore(STORE));
+    const tx = d.transaction("records", mode), req = fn(tx.objectStore("records"));
     tx.oncomplete = () => resolve(req && req.result);
     tx.onerror = tx.onabort = () => reject(tx.error || new Error("保存できませんでした"));
   });
 }
-const dbAll = () => dbDo("readonly", (st) => st.getAll()).then((rs) => (rs || []).sort((a, b) => b.savedAt - a.savedAt));
-const dbPut = (rec) => dbDo("readwrite", (st) => st.put(rec));
-const dbDel = (id) => dbDo("readwrite", (st) => st.delete(id));
 // 骨格データは Float32Array にまとめて小さくする
 const pack = (arr) => Float32Array.from(arr.flat(2));
 const unpack = (fa, n) => Array.from({ length: n }, (_, t) => Array.from({ length: 33 }, (_, j) => Array.from(fa.subarray((t * 33 + j) * 4, (t * 33 + j) * 4 + 4))));
 const mb = (bytes) => (bytes / 1048576).toFixed(0);
+const LOCAL = {
+  list: () => idbDo(CFG.dbName, "readonly", (st) => st.getAll()).then((rs) => (rs || []).sort((a, b) => b.savedAt - a.savedAt)),
+  save: (meta, img32, wld32, video) => idbDo(CFG.dbName, "readwrite", (st) => st.put(Object.assign({}, meta, { img: img32, wld: wld32, video }))),
+  remove: (rec) => idbDo(CFG.dbName, "readwrite", (st) => st.delete(rec.id)),
+  pose: async (rec) => ({ img: unpack(rec.img, rec.n), wld: unpack(rec.wld, rec.n) }),
+  videoUrl: async (rec) => (rec.video ? URL.createObjectURL(rec.video) : null),
+  hasVideo: (rec) => !!rec.video,
+};
+const store = () => LOCAL;
 
 let saveKind = null;
 document.querySelectorAll("[data-save]").forEach((b) => b.addEventListener("click", () => {
   saveKind = b.dataset.save;
-  const today = new Date().toLocaleDateString("ja-JP");
-  $("saveName").value = `${saveKind === "model" ? "お手本" : "自分"} ${result.meta.tech} ${today}`;
+  const today = new Date().toLocaleDateString("ja-JP"), m = result.meta;
+  $("saveName").value = `${saveKind === "model" ? "お手本" : "自分"} ${m.tech} ${today}`;
   $("saveVideo").checked = saveKind === "model";
-  $("saveVideoLbl").textContent = `元の動画も保存する(約${mb(result.meta.fileSize)}MB)`;
-  $("saveHint").textContent = saveKind === "model"
+  $("saveVideoLbl").textContent = `元の動画も保存する(約${mb(m.fileSize)}MB)`;
+  $("saveHint").textContent = (saveKind === "model"
     ? "お手本は何度も見返すので、動画も保存するのがおすすめです。本人の許可をもらった動画だけを使ってください。"
-    : "動画を保存しない場合は、並べて見るときに同じ動画を選び直します。";
+    : "動画を保存しない場合は、並べて見るときに同じ動画を選び直します。");
   $("saveForm").classList.remove("hidden");
   $("saveMsg").textContent = "";
 }));
 $("saveCancel").addEventListener("click", () => $("saveForm").classList.add("hidden"));
 $("saveOk").addEventListener("click", async () => {
   const m = result.meta;
-  const rec = {
+  const meta = {
     id: `r${Date.now()}`, kind: saveKind, name: $("saveName").value.trim() || "名前なし", savedAt: Date.now(),
-    tech: m.tech, view: m.view, hand: m.hand, fps: result.fps, t0: result.t0, n: result.n,
+    tech: m.tech, view: m.view, hand: m.hand, fps: result.fps, fileFps: result.fileFps, t0: result.t0, n: result.n, model: result.label,
     videoW: m.videoW, videoH: m.videoH, fileName: m.fileName, fileSize: m.fileSize, duration: m.duration,
-    img: pack(result.img), wld: pack(result.wld), video: $("saveVideo").checked && currentFile ? currentFile : null,
   };
+  $("saveOk").disabled = true; $("saveMsg").textContent = "保存しています…";
   try {
-    await dbPut(rec);
+    await store().save(meta, pack(result.img), pack(result.wld), $("saveVideo").checked && currentFile ? currentFile : null);
     $("saveForm").classList.add("hidden");
-    $("saveMsg").textContent = `「${rec.name}」を保存しました。下の「お手本・過去の自分と比べる」で選べます。`;
+    $("saveMsg").textContent = `「${meta.name}」を保存しました。下の「お手本・過去の自分と比べる」で選べます。`;
     await refreshSources();
   } catch (e) {
-    $("saveMsg").textContent = `保存できませんでした(${e.message})。動画を保存しない設定で試してください。`;
-  }
+    $("saveMsg").textContent = `保存できませんでした(${e.message || e.code})。動画を保存しない設定で試してください。`;
+  } finally { $("saveOk").disabled = false; }
 });
 
 // ------------------------------------------------------------------
@@ -758,60 +958,64 @@ const bioCache = new Map();
 const VIRTUAL = { id: "virtual", kind: "virtual", name: "仮想お手本(テスト用の合成データ)", tech: "フォアハンドドライブ", view: null, hand: "right" };
 const kindJa = (k) => ({ model: "お手本", self: "自分", virtual: "仮想" }[k]);
 async function refreshSources() {
-  try { records = await dbAll(); } catch { records = []; }
+  try { records = await store().list(); } catch (e) { records = []; $("cmpIntro").textContent = `保存した記録を読み込めませんでした(${e.message || e.code})。`; }
   $("lib").innerHTML = records.length ? records.map((r) => `<li><div><span class="tag ${kindJa(r.kind)}">${kindJa(r.kind)}</span> ${esc(r.name)}<br>
-    <span class="muted">${new Date(r.savedAt).toLocaleDateString("ja-JP")} ・ ${esc(r.tech)} ・ ${VIEW_JA[r.view] || "—"} ・ ${r.fps}fps ・ ${r.video ? "動画あり" : "骨格のみ"}</span></div>
+    <span class="muted">${new Date(r.savedAt).toLocaleDateString("ja-JP")} ・ ${esc(r.tech)} ・ ${VIEW_JA[r.view] || "—"} ・ ${Math.round(r.fps)}fps${r.model ? " ・ " + esc(r.model) : ""} ・ ${store().hasVideo(r) ? "動画あり" : "骨格のみ"}</span></div>
     <button data-del="${esc(r.id)}">削除</button></li>`).join("") : `<li class="muted">まだ保存した結果はありません。解析したあと「お手本として保存」か「自分の記録として保存」を押してください。</li>`;
   const opt = (v, label) => `<option value="${esc(v)}">${esc(label)}</option>`;
   const recOpts = records.map((r) => opt(r.id, `[${kindJa(r.kind)}] ${r.name}`)).join("");
   const keepA = $("cmpA").value, keepB = $("cmpB").value;
-  $("cmpA").innerHTML = (result ? opt("current", "今の結果") : "") + recOpts;
+  $("cmpA").innerHTML = (result ? opt("current", `今の結果(${result.label})`) : "") + recOpts;
   $("cmpB").innerHTML = recOpts + opt("virtual", "[仮想] " + VIRTUAL.name);
   if ([...$("cmpA").options].some((o) => o.value === keepA)) $("cmpA").value = keepA;
   if ([...$("cmpB").options].some((o) => o.value === keepB)) $("cmpB").value = keepB;
   else { const m = records.find((r) => r.kind === "model"); $("cmpB").value = m ? m.id : "virtual"; }
   $("cmpRun").disabled = !$("cmpA").options.length;
-  updateSwingSelects();
+  bioCache.delete("current");
+  await updateSwingSelects();
 }
 $("lib").addEventListener("click", async (e) => {
   const id = e.target.dataset?.del;
   if (!id) return;
   const r = records.find((x) => x.id === id);
   if (!confirm(`「${r.name}」を削除しますか?`)) return;
-  await dbDel(id); bioCache.delete(id); await refreshSources();
+  await store().remove(r); bioCache.delete(id); await refreshSources();
 });
 
 // 比べる対象を、計算結果と描画に必要な情報にそろえる
-function source(id) {
+async function source(id) {
   if (id === "current") {
-    return { id, name: "今の結果", kind: "current", bio: result.bio, px: result.px, comPx: result.comPx, fps: result.fps, t0: result.t0, n: result.n,
-      W: result.meta.videoW || 1280, H: result.meta.videoH || 720, tech: result.meta.tech, view: result.meta.view, hand: result.meta.hand, videoUrl: video.src };
+    return { id, name: `今の結果(${result.label})`, kind: "current", bio: result.bio, det: result.det, px: result.px, comPx: result.comPx, fps: result.fps, fileFps: result.fileFps,
+      t0: result.t0, n: result.n, W: result.meta.videoW || 1280, H: result.meta.videoH || 720, tech: result.meta.tech, view: result.meta.view, hand: result.meta.hand, videoUrl: video.src || null };
   }
   if (!bioCache.has(id)) {
     let s;
     if (id === "virtual") {
       const vm = B.virtualModel();
-      s = Object.assign({}, VIRTUAL, { img: vm.img, wld: vm.wld, fps: vm.fps, t0: 0, n: vm.img.length, W: vm.videoW, H: vm.videoH, videoUrl: null });
+      s = Object.assign({}, VIRTUAL, { img: vm.img, wld: vm.wld, fps: vm.fps, fileFps: vm.fps, t0: 0, n: vm.img.length, W: vm.videoW, H: vm.videoH, videoUrl: null });
     } else {
       const r = records.find((x) => x.id === id);
-      s = Object.assign({}, r, { img: unpack(r.img, r.n), wld: unpack(r.wld, r.n), W: r.videoW, H: r.videoH, videoUrl: r.video ? URL.createObjectURL(r.video) : null });
+      s = Object.assign({}, r, await store().pose(r), { W: r.videoW, H: r.videoH, fileFps: r.fileFps || r.fps, videoUrl: await store().videoUrl(r) });
     }
     s.bio = B.analyzeBiomech(s.img, s.wld, s.fps, { hand: s.hand });
     s.px = B.interpolateNans(s.img.map((f) => f.map((p) => (p[3] >= 0.3 ? [p[0], p[1]] : [NaN, NaN]))));
     s.comPx = B.estimateCom(s.px.map((f) => f.map((p) => [p[0], p[1], 0])));
+    s.det = B.swingDetails(s.bio, s.tech, B.shootingCheck(s.img, s.W, s.H));
     bioCache.set(id, s);
   }
   return bioCache.get(id);
 }
-function updateSwingSelects() {
+async function updateSwingSelects() {
+  const got = {};
   for (const [sel, sw] of [["cmpA", "swA"], ["cmpB", "swB"]]) {
     const id = $(sel).value;
     if (!id) { $(sw).innerHTML = ""; continue; }
-    const s = source(id);
-    $(sw).innerHTML = s.bio.swings.length ? s.bio.swings.map((x, i) => `<option value="${i}">#${i + 1}(${(x.impact_time_s + s.t0).toFixed(2)}秒・手首 ${x.peak_speed_mps.toFixed(1)}m/s)</option>`).join("")
+    try { got[sel] = await source(id); } catch (e) { $(sw).innerHTML = `<option value="-1">読み込めませんでした</option>`; continue; }
+    const s = got[sel];
+    $(sw).innerHTML = s.bio.swings.length ? s.bio.swings.map((x, i) => `<option value="${i}">#${i + 1}(${(s.t0 + x.impact / s.fileFps).toFixed(2)}秒・手首 ${x.peak_speed_mps.toFixed(1)}m/s)</option>`).join("")
       : `<option value="-1">スイングなし</option>`;
   }
-  const a = $("cmpA").value && source($("cmpA").value), b = $("cmpB").value && source($("cmpB").value);
+  const a = got.cmpA, b = got.cmpB;
   $("mirrorRow").classList.toggle("hidden", !(a && b && a.hand !== b.hand));
 }
 ["cmpA", "cmpB"].forEach((k) => $(k).addEventListener("change", updateSwingSelects));
@@ -820,8 +1024,8 @@ function updateSwingSelects() {
 // 比べる
 // ------------------------------------------------------------------
 let cmp = null;
-$("cmpRun").addEventListener("click", () => {
-  const A = source($("cmpA").value), Bs = source($("cmpB").value);
+$("cmpRun").addEventListener("click", async () => {
+  const A = await source($("cmpA").value), Bs = await source($("cmpB").value);
   const ia = Math.max(0, +$("swA").value), ib = Math.max(0, +$("swB").value), mirror = $("mirror").checked && A.hand !== Bs.hand;
   const pre = [];
   if (A.id === Bs.id && ia === ib) pre.push("同じ結果の同じスイングを選んでいます(違いはゼロになります)。");
@@ -829,12 +1033,14 @@ $("cmpRun").addEventListener("click", () => {
   if (A.tech !== Bs.tech) reasons.push(`打つ技術が違います(自分: ${A.tech} / 相手: ${Bs.tech})。同じ技術どうしで比べてください。`);
   if (A.view && Bs.view && A.view !== Bs.view) reasons.push(`撮影位置が違います(自分: ${VIEW_JA[A.view]} / 相手: ${VIEW_JA[Bs.view]})。角度が違うと数値がずれるため、同じ位置から撮った動画で比べてください。`);
   const refName = Bs.kind === "self" ? "比べた記録" : "お手本";
-  let res = reasons.length ? { comparable: false, reasons, findings: [] } : B.compareFindings(A.bio, Bs.bio, ia, ib, { mirror, refName });
+  const res = reasons.length ? { comparable: false, reasons, findings: [] }
+    : B.compareFindings(A.bio, Bs.bio, ia, ib, { mirror, refName, tech: A.tech, detA: A.det, detB: Bs.det });
   cmp = { A, B: Bs, ia, ib, mirror, res };
   renderCompare(pre);
 });
 
-const fmt = (v, unit) => (unit === "m" ? `${(v * 100).toFixed(0)}cm` : unit === "体重比" ? v.toFixed(2) : `${v.toFixed(0)}${unit}`);
+const fmt = (v, unit) => (unit === "m" ? `${(v * 100).toFixed(0)}cm` : unit === "体重比" ? v.toFixed(2) : unit === "J/kg" ? `${v.toFixed(2)}J/kg`
+  : unit === "胴長/秒" ? v.toFixed(1) : unit === "段階" ? ["逆転なし", "微妙", "途切れ"][v] : `${v.toFixed(0)}${unit}`);
 function renderCompare(pre) {
   const { A, B: Bs, res } = cmp;
   const virtualNote = Bs.kind === "virtual" ? `<div class="note">相手は<b>仮想お手本</b>です。テスト用の合成データで、実在の選手の動きではありません。撮影位置の情報もありません。</div>` : "";
@@ -891,7 +1097,7 @@ const duo = { tau: 0, lo: 0, hi: 0, playing: false, ghost: false, f: null, vids:
 const sides = () => [["A", cmp.A, cmp.ia], ["B", cmp.B, cmp.ib]];
 const impactFrame = (s, i) => (s.bio.swings[i] ? s.bio.swings[i].impact : Math.floor(s.n / 2));
 const frameFor = (s, i, tau) => Math.max(0, Math.min(s.n - 1, Math.round(impactFrame(s, i) + tau * s.fps)));
-const timeFor = (s, i, tau) => s.t0 + Math.max(0, Math.min(s.n - 1, impactFrame(s, i) + tau * s.fps)) / s.fps;
+const timeFor = (s, i, tau) => s.t0 + Math.max(0, Math.min(s.n - 1, impactFrame(s, i) + tau * s.fps)) / s.fileFps;
 function openDuo(fi) {
   duoPause();
   const f = fi >= 0 ? cmp.res.notable[fi] : null;
@@ -954,7 +1160,7 @@ function duoPause() {
   if (duo.playing) {
     const now = performance.now(), rate = +$("duoRate").value;
     const master = duo.vids.A ? ["A", cmp.A, cmp.ia] : duo.vids.B ? ["B", cmp.B, cmp.ib] : null;
-    if (master && !duo.vids[master[0]].paused) duo.tau = (duo.vids[master[0]].currentTime - master[1].t0) - impactFrame(master[1], master[2]) / master[1].fps;
+    if (master && !duo.vids[master[0]].paused) duo.tau = ((duo.vids[master[0]].currentTime - master[1].t0) * master[1].fileFps - impactFrame(master[1], master[2])) / master[1].fps;
     else duo.tau += ((now - duo.last) / 1000) * rate;
     duo.last = now;
     if (duo.tau >= duo.hi) { duoSeek(duo.lo); duoPlay(); } // 場面の終わりまで来たら、はじめから繰り返す
@@ -1016,9 +1222,32 @@ function duoDraw() {
   }
   $("scrub").value = String(Math.round(((duo.tau - duo.lo) / ((duo.hi - duo.lo) || 1)) * 1000));
 }
+// ------------------------------------------------------------------
+// 専用版: NLF・SAM 3D Body の骨格データを読み込み、MediaPipe とボタンひとつで切り替える
+// ------------------------------------------------------------------
+if (CFG.externalModels) $("extBox").classList.remove("hidden");
+$("extBox").addEventListener("change", async (e) => {
+  const key = e.target.dataset?.ext, f = e.target.files?.[0];
+  if (!key || !f) return;
+  try {
+    if (!video.videoWidth) throw new Error("先に、同じ動画を「1. 動画を選ぶ」で選んでください。");
+    const ext = B.importExternalPose(JSON.parse(await f.text()));
+    const W = video.videoWidth, H = video.videoHeight;
+    if (ext.W && ext.H && (ext.W !== W || ext.H !== H)) // 動画と違う大きさの座標なら、動画の大きさに合わせる
+      for (const fr of ext.img) for (const q of fr) { q[0] *= W / ext.W; q[1] *= H / ext.H; }
+    const slow = ext.slow || +$("slow").value || 1;
+    models[key] = buildModel(key, ext.img, ext.wld, ext.fileFps * slow, ext.fileFps, ext.t0, W, H);
+    $("extMsg").textContent = `${MODEL_LABEL[key]} を読み込みました(${ext.n}コマ、スイング ${models[key].bio.swings.length}本)。上の結果で切り替えられます。`;
+    setActive(key, true);
+    refreshSources();
+  } catch (err) {
+    $("extMsg").textContent = `${MODEL_LABEL[key]} を読み込めませんでした: ${err.message}`;
+  } finally { e.target.value = ""; }
+});
+
 refreshSources();
 
-window.__checker = { get result() { return result; }, finishAnalysis }; // 動作確認用
+window.__checker = { get result() { return result; }, get models() { return models; }, finishAnalysis, setActive }; // 動作確認用
 }
 </script>
 </body>
