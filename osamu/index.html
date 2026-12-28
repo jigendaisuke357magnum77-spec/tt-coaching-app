@@ -183,6 +183,24 @@
     <div id="prog" class="hidden"><div class="bar"><i id="progBar"></i></div><p class="muted" id="progText"></p></div>
   </section>
 
+  <section class="card hidden" id="ballCard">
+    <h2>サーブの球の軌道と着地点</h2>
+    <p class="muted">卓球台の四隅を画面で合わせると、球のバウンドの位置を台の上の位置(cm)に直し、サーブごとに「長い・短い・ネット」を分けます。上の「解析の開始・終了」と同じ範囲を調べます。台全体と球が写るように、カメラを固定して撮ってください。</p>
+    <button class="btn sub" id="tableStart">台の四隅を合わせる</button>
+    <div id="tableBox" class="hidden">
+      <p class="muted" id="tableHint">画面の台の四隅を、順番は気にせず4回タップしてください。</p>
+      <div class="stage" id="tableStage"><canvas id="tableCv" style="pointer-events:auto;touch-action:none"></canvas></div>
+      <div class="row" style="margin-top:8px"><button class="btn sub" id="tableReset">やり直す</button></div>
+    </div>
+    <div class="grid2">
+      <div><label for="ballColor">ボールの色</label><select id="ballColor"><option value="white">白</option><option value="orange">オレンジ</option></select></div>
+      <div><label for="server">サーブを打つ人</label><select id="server"><option value="near">手前(カメラ側)</option><option value="far">奥</option></select></div>
+    </div>
+    <button class="btn block" id="ballRun" disabled>球の軌道を調べる</button>
+    <div id="ballProg" class="hidden"><div class="bar"><i id="ballBar"></i></div><p class="muted" id="ballText"></p></div>
+    <div id="ballOut"></div>
+  </section>
+
   <section id="results" class="hidden">
     <div class="card">
       <h2>3. 結果</h2>
@@ -309,6 +327,7 @@
 
 <script>window.CHECKER_CONFIG = {"appName": "ノビシロチェッカーosamu", "dbName": "nobishiro-checker-osamu", "prefsKey": "checkerPrefsOsamu", "noteUrl": "../", "externalModels": true};</script>
 <script src="biomech.js"></script>
+<script src="ball.js"></script>
 <script type="module">
 {
 const MP_VER = "1.3.0";
@@ -330,11 +349,11 @@ document.querySelector('meta[name="apple-mobile-web-app-title"]')?.setAttribute(
 
 const video = $("video"), overlay = $("overlay"), stage = $("stage");
 let fileName = "", currentFile = null, detectedFps = null, result = null, showTrail = true;
-let mp = null, tsBase = 0, glowOn = false, models = {}, active = null;
+let mp = null, tsBase = 0, glowOn = false, models = {}, active = null, tableCorners = [], ballRes = null;
 const landmarkers = {};
 
 // 設定は端末に覚えておく(なくても動く)
-const PREF_KEYS = ["hand", "fpsSel", "model", "mass", "tech", "view", "level", "slow"];
+const PREF_KEYS = ["hand", "fpsSel", "model", "mass", "tech", "view", "level", "slow", "ballColor", "server"];
 try { const p = JSON.parse(localStorage.getItem(CFG.prefsKey) || "{}"); for (const k of PREF_KEYS) if (p[k] != null) $(k).value = p[k]; } catch {}
 const savePrefs = () => { try { localStorage.setItem(CFG.prefsKey, JSON.stringify(Object.fromEntries(PREF_KEYS.map((k) => [k, $(k).value])))); } catch {} };
 PREF_KEYS.forEach((k) => $(k).addEventListener("change", () => { savePrefs(); if (result) buildPrompt(); }));
@@ -355,6 +374,8 @@ $("file").addEventListener("change", async (e) => {
   stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
   $("stageWrap").classList.remove("hidden");
   $("settings").classList.remove("hidden");
+  $("ballCard").classList.remove("hidden");
+  tableCorners = []; ballRes = null; $("ballOut").innerHTML = ""; updateTableUi();
   $("pickLabel").firstChild.textContent = "別の動画を選ぶ";
   $("t0").value = 0;
   $("t1").value = Math.min(video.duration, 10).toFixed(1);
@@ -587,19 +608,90 @@ function drawSkeleton2d(frame, frameIdx, withExtras) {
     }
   }
   const style = withExtras && result ? boneStyle(frameIdx) : null;
-  g.lineCap = "round";
-  for (const [a, b] of BONES) if (ok(a) && ok(b)) {
-    const st = style ? style(a, b) : { c: "rgba(255,255,255,.9)", w: 3, glow: 0 };
-    g.strokeStyle = st.c; g.lineWidth = st.w; g.shadowColor = st.c; g.shadowBlur = st.glow;
-    g.beginPath(); g.moveTo(...P(a)); g.lineTo(...P(b)); g.stroke();
-  }
-  g.shadowBlur = 0;
-  for (const j of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
-    if (!ok(j)) continue;
-    g.fillStyle = hot.has(j) ? "#e11d48" : "#5cc8e0";
-    g.beginPath(); g.arc(...P(j), hot.has(j) ? 9 : 4.5, 0, 7); g.fill();
+  drawRealSkeleton(g, frame.map((p) => [p[0] * sx, p[1] * sy]), style);
+  for (const j of hot) if (ok(j)) { // 急停止の関節は赤い丸
+    g.strokeStyle = "#e11d48"; g.lineWidth = 3; g.beginPath(); g.arc(...P(j), 10, 0, 7); g.stroke();
   }
 }
+// ------------------------------------------------------------------
+// リアルな骨の見た目(頭蓋骨・背骨・肋骨・鎖骨・骨盤・手足の骨)。濃さは50%
+// style(a, b) は骨ごとの {c: 判定の色(ふち), w: 光の太さ, glow: 光の強さ}。なければ白っぽい骨だけ
+// ------------------------------------------------------------------
+const BONE_FILL = "rgba(242,234,214,0.55)", BONE_EDGE = "rgba(105,90,65,0.55)";
+function drawRealSkeleton(g, P, style) {
+  const ok = (j) => P[j] && Number.isFinite(P[j][0]) && Number.isFinite(P[j][1]);
+  const mid = (a, b) => [(P[a][0] + P[b][0]) / 2, (P[a][1] + P[b][1]) / 2];
+  if (!ok(11) || !ok(12) || !ok(23) || !ok(24)) { // 胴が見えないときは線だけ
+    g.strokeStyle = BONE_EDGE; g.lineWidth = 3;
+    for (const [a, b] of BONES) if (ok(a) && ok(b)) { g.beginPath(); g.moveTo(...P[a]); g.lineTo(...P[b]); g.stroke(); }
+    return;
+  }
+  const sh = mid(11, 12), hp = mid(23, 24), torso = Math.hypot(sh[0] - hp[0], sh[1] - hp[1]) || 1;
+  const bw = Math.max(3, torso * 0.075); // 長い骨の太さ
+  const edge = (a, b) => (style ? style(a, b) : null);
+  // 1本の骨: 両端に関節のふくらみ(2つの丸)、真ん中が少し細い
+  const bone = (p, q, w, st) => {
+    const dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy);
+    if (L < 1) return;
+    const ux = dx / L, uy = dy / L, nx = -uy, ny = ux, k = w / 2;
+    const path = new Path2D();
+    const at = (t, s2) => [p[0] + dx * t + nx * s2, p[1] + dy * t + ny * s2];
+    const a1 = at(0.06, k * 0.55), a2 = at(0.5, k * 0.36), a3 = at(0.94, k * 0.55), b3 = at(0.94, -k * 0.55), b2 = at(0.5, -k * 0.36), b1 = at(0.06, -k * 0.55);
+    path.moveTo(...a1); path.quadraticCurveTo(...a2, ...a3); path.lineTo(...b3); path.quadraticCurveTo(...b2, ...b1); path.closePath();
+    for (const [c, sgn] of [[p, 1], [p, -1], [q, 1], [q, -1]]) path.moveTo(c[0] + nx * sgn * k * 0.42 + k * 0.62, c[1] + ny * sgn * k * 0.42), path.arc(c[0] + nx * sgn * k * 0.42, c[1] + ny * sgn * k * 0.42, k * 0.62, 0, 7);
+    if (st && (st.col || st.glow > 0.5)) {
+      g.save(); g.shadowColor = st.c; g.shadowBlur = st.glow; g.strokeStyle = st.c; g.lineWidth = 2.5 + st.w * 0.5; g.stroke(path); g.restore();
+    }
+    g.fillStyle = BONE_FILL; g.fill(path, "nonzero");
+    g.strokeStyle = BONE_EDGE; g.lineWidth = 1; g.stroke(path);
+  };
+  const seg = (a, b, w) => ok(a) && ok(b) && bone(P[a], P[b], w, edge(a, b));
+  const trunkSt = edge(11, 23);
+  // 骨盤(腸骨の翼と仙骨)
+  const up = [(sh[0] - hp[0]) / torso, (sh[1] - hp[1]) / torso], side = [P[24][0] - P[23][0], P[24][1] - P[23][1]];
+  const pel = new Path2D(), o = (pt, a, b) => [pt[0] + up[0] * a * torso + side[0] * b, pt[1] + up[1] * a * torso + side[1] * b];
+  pel.moveTo(...o(hp, -0.1, 0)); pel.quadraticCurveTo(...o(P[23], 0.05, -0.15), ...o(P[23], 0.28, -0.25));
+  pel.quadraticCurveTo(...o(hp, 0.3, -0.1), ...o(hp, 0.2, 0)); pel.quadraticCurveTo(...o(hp, 0.3, 0.1), ...o(P[24], 0.28, 0.25));
+  pel.quadraticCurveTo(...o(P[24], 0.05, 0.15), ...o(hp, -0.1, 0)); pel.closePath();
+  if (trunkSt && (trunkSt.col || trunkSt.glow > 0.5)) { g.save(); g.shadowColor = trunkSt.c; g.shadowBlur = trunkSt.glow; g.strokeStyle = trunkSt.c; g.lineWidth = 3; g.stroke(pel); g.restore(); }
+  g.fillStyle = BONE_FILL; g.fill(pel); g.strokeStyle = BONE_EDGE; g.lineWidth = 1; g.stroke(pel);
+  // 背骨(椎骨を積み重ねる)
+  const neck = ok(0) ? [sh[0] + (P[0][0] - sh[0]) * 0.35, sh[1] + (P[0][1] - sh[1]) * 0.35] : sh;
+  for (let i = 0; i <= 11; i++) {
+    const t = i / 11, base = i < 10 ? [hp[0] + (sh[0] - hp[0]) * t, hp[1] + (sh[1] - hp[1]) * t] : [sh[0] + (neck[0] - sh[0]) * (i - 9) / 2, sh[1] + (neck[1] - sh[1]) * (i - 9) / 2];
+    g.beginPath(); g.ellipse(base[0], base[1], bw * 0.42, bw * 0.26, Math.atan2(side[1], side[0]), 0, 7);
+    g.fillStyle = BONE_FILL; g.fill(); g.strokeStyle = BONE_EDGE; g.lineWidth = 1; g.stroke();
+  }
+  // 肋骨(背骨の上の方から左右へ弧を描く)
+  g.lineWidth = Math.max(1.5, bw * 0.28);
+  for (let r = 0; r < 6; r++) {
+    const t = 0.88 - r * 0.1, c = [hp[0] + (sh[0] - hp[0]) * t, hp[1] + (sh[1] - hp[1]) * t], wdt = 0.36 + 0.06 * Math.sin((r / 5) * Math.PI);
+    for (const sgn of [-1, 1]) {
+      const end = [c[0] + side[0] * sgn * wdt - up[0] * torso * 0.1, c[1] + side[1] * sgn * wdt - up[1] * torso * 0.1];
+      const ctl = [c[0] + side[0] * sgn * wdt * 1.15 + up[0] * torso * 0.05, c[1] + side[1] * sgn * wdt * 1.15 + up[1] * torso * 0.05];
+      g.strokeStyle = trunkSt?.col ? trunkSt.c : BONE_FILL;
+      g.beginPath(); g.moveTo(...c); g.quadraticCurveTo(...ctl, ...end); g.stroke();
+    }
+  }
+  // 鎖骨
+  const stern = [sh[0] - up[0] * torso * 0.06, sh[1] - up[1] * torso * 0.06];
+  bone(stern, P[11], bw * 0.7, trunkSt); bone(stern, P[12], bw * 0.7, trunkSt);
+  // 腕・脚・手・足
+  seg(11, 13, bw); seg(12, 14, bw); seg(13, 15, bw * 0.8); seg(14, 16, bw * 0.8); seg(15, 19, bw * 0.55); seg(16, 20, bw * 0.55);
+  seg(23, 25, bw * 1.25); seg(24, 26, bw * 1.25); seg(25, 27, bw * 1.05); seg(26, 28, bw * 1.05); seg(27, 31, bw * 0.7); seg(28, 32, bw * 0.7);
+  // 頭蓋骨(目のくぼみと、あご)
+  if (ok(7) && ok(8) || ok(0)) {
+    const ear = ok(7) && ok(8) ? mid(7, 8) : P[0], nose = ok(0) ? P[0] : ear;
+    const r = torso * 0.2, cx = ear[0] * 0.6 + nose[0] * 0.4, cy = ear[1] * 0.6 + nose[1] * 0.4 - r * 0.25;
+    const fdx = nose[0] - ear[0], face = Math.abs(fdx) > r * 0.2 ? Math.sign(fdx) : 0;
+    g.beginPath(); g.ellipse(cx, cy, r * 0.82, r, 0, 0, 7); g.fillStyle = BONE_FILL; g.fill(); g.strokeStyle = BONE_EDGE; g.lineWidth = 1; g.stroke();
+    g.beginPath(); g.ellipse(cx + face * r * 0.25, cy + r * 0.78, r * 0.48, r * 0.3, 0, 0, Math.PI); g.fillStyle = BONE_FILL; g.fill(); g.stroke();
+    g.fillStyle = "rgba(40,30,20,0.55)";
+    const ex = face ? [cx + face * r * 0.45] : [cx - r * 0.32, cx + r * 0.32];
+    for (const x of ex) { g.beginPath(); g.ellipse(x, cy + r * 0.12, r * 0.2, r * 0.17, 0, 0, 7); g.fill(); }
+  }
+}
+
 // 骨の色: そのスイングの勢いの連動の判定(体幹=下半身→体幹、上腕=体幹→上腕、前腕=上腕→前腕)。光: 部位の勢いの大きさ
 const JUDGE_RGB = { green: "34,197,94", yellow: "234,179,8", red: "239,68,68" };
 function boneGroup(a, b) {
@@ -621,21 +713,22 @@ function boneStyle(k) {
     const col = sw && pairOf[grp] != null ? sw.energy.pairs[pairOf[grp]].color : null;
     let e = 0;
     if (glowOn && E[grp]) { maxE[grp] ??= Math.max(...E[grp]) || 1; e = Math.min(1, E[grp][k] / maxE[grp]); }
-    const rgb = col ? JUDGE_RGB[col] : e > 0.05 ? "255,236,170" : "255,255,255";
-    return { c: `rgba(${rgb},${col ? 0.85 : 0.5 + 0.4 * e})`, w: 3 + 4 * e, glow: 24 * e };
+    const rgb = col ? JUDGE_RGB[col] : "255,236,170";
+    return { col, c: `rgba(${rgb},${col ? 0.9 : 0.3 + 0.6 * e})`, w: 3 + 4 * e, glow: (col ? 4 : 0) + 24 * e };
   };
 }
 const frameAt = (time) => (result ? Math.max(0, Math.min(result.n - 1, Math.round((time - result.t0) * result.fileFps))) : 0);
 function renderAt() {
-  if (!result) return;
+  if (!result) { if (ballRes) { drawSkeleton2d(null, 0, false); drawBallOverlay(); } return; }
   const inRange = video.currentTime >= result.t0 - 0.05 && video.currentTime <= result.t0 + result.n / result.fileFps + 0.05;
   const k = frameAt(video.currentTime);
   drawSkeleton2d(inRange ? result.px[k] : null, k, true);
+  drawBallOverlay();
   draw3d(k);
   drawCharts(k);
 }
-(function loop() { if (result && !video.paused) renderAt(); requestAnimationFrame(loop); })();
-video.addEventListener("seeked", () => { if (result && !$("run").dataset.busy) renderAt(); });
+(function loop() { if ((result || ballRes) && !video.paused) renderAt(); requestAnimationFrame(loop); })();
+video.addEventListener("seeked", () => { if ((result || ballRes) && !$("run").dataset.busy && !$("ballRun").dataset.busy) renderAt(); });
 $("toggleBones").addEventListener("click", () => {
   const on = stage.classList.toggle("bones");
   $("toggleBones").textContent = on ? "動画も表示" : "骨格だけ表示";
@@ -677,15 +770,7 @@ function draw3d(k) {
     const c = proj([hip[0] - 1, hip[1] + foot, hip[2] + i * 0.25]), d = proj([hip[0] + 1, hip[1] + foot, hip[2] + i * 0.25]);
     g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.moveTo(c[0], c[1]); g.lineTo(d[0], d[1]); g.stroke();
   }
-  const segs = BONES.map(([a, b]) => { const pa = proj(P[a]), pb = proj(P[b]); return [pa, pb, (pa[2] + pb[2]) / 2, a, b]; }).sort((u, v) => v[2] - u[2]);
-  const handSide = result.bio.hand === "right" ? [12, 14, 16, 20] : [11, 13, 15, 19];
-  g.lineCap = "round";
-  for (const [pa, pb, , a, b] of segs) {
-    g.strokeStyle = handSide.includes(a) && handSide.includes(b) ? css("--s2") : css("--s1");
-    g.lineWidth = 6; g.beginPath(); g.moveTo(pa[0], pa[1]); g.lineTo(pb[0], pb[1]); g.stroke();
-  }
-  const head = proj([0, 1, 2].map((i) => 0.5 * (P[7][i] + P[8][i])));
-  g.fillStyle = css("--s1"); g.beginPath(); g.arc(head[0], head[1], 0.06 * s, 0, 7); g.fill();
+  drawRealSkeleton(g, P.map((p) => proj(p)), boneStyle(k));
   const com = proj(result.bio.com[k]); g.fillStyle = "#FFD54A"; g.beginPath(); g.arc(com[0], com[1], 7, 0, 7); g.fill();
 }
 
@@ -1201,8 +1286,7 @@ function duoDraw() {
       const sc = tA / (tB || 1), flip = cmp.mirror ? -1 : 1;
       drawBones(g, Q.map((q) => [hA[0] + flip * (q[0] - hB[0]) * sc, hA[1] + (q[1] - hB[1]) * sc]), "#FFD54A", 3, [6, 5]);
     }
-    drawBones(g, P, "rgba(255,255,255,.92)", 3);
-    for (const j of [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) if (Number.isFinite(P[j][0])) { g.fillStyle = "#5cc8e0"; g.beginPath(); g.arc(P[j][0], P[j][1], 4, 0, 7); g.fill(); }
+    drawRealSkeleton(g, P, null);
     if (near) {
       const js = k === "A" ? duo.f.jointsA : duo.f.jointsB;
       g.strokeStyle = "#e11d48"; g.lineWidth = 3;
@@ -1224,6 +1308,142 @@ function duoDraw() {
   }
   $("scrub").value = String(Math.round(((duo.tau - duo.lo) / ((duo.hi - duo.lo) || 1)) * 1000));
 }
+// ------------------------------------------------------------------
+// サーブの球の軌道と着地点(ball.js)
+// ------------------------------------------------------------------
+const Ball = window.Ball;
+const RESULT_COLOR = { 長い: "#ea580c", 短い: "#2563eb", ネット: "#dc2626" };
+const resultColor = (r) => RESULT_COLOR[Object.keys(RESULT_COLOR).find((k) => r.startsWith(k))] || "#16a34a";
+function updateTableUi() {
+  $("ballRun").disabled = tableCorners.length !== 4;
+  $("tableHint").textContent = tableCorners.length === 4
+    ? "四隅を合わせました。青い線が台のふちとネットに重なっているか確かめてください。ずれていたら「やり直す」を押します。"
+    : `画面の台の四隅を、順番は気にせず4回タップしてください(あと${4 - tableCorners.length}か所)。`;
+  drawTableCv();
+}
+function drawTableCv() {
+  if ($("tableBox").classList.contains("hidden")) return;
+  const c = $("tableCv"), { g, w, h } = fitCanvas(c), sx = w / video.videoWidth, sy = h / video.videoHeight;
+  g.clearRect(0, 0, w, h);
+  g.drawImage(video, 0, 0, w, h);
+  g.fillStyle = "#facc15";
+  for (const q of tableCorners) { g.beginPath(); g.arc(q[0] * sx, q[1] * sy, 7, 0, 7); g.fill(); }
+  if (tableCorners.length === 4) {
+    const t = Ball.tableFromCorners(tableCorners), L = (X, Y) => { const q = Ball.applyH(t.Hinv, [X, Y]); return [q[0] * sx, q[1] * sy]; };
+    g.strokeStyle = "#38bdf8"; g.lineWidth = 2;
+    g.beginPath(); [[0, 0], [Ball.TABLE_W, 0], [Ball.TABLE_W, Ball.TABLE_L], [0, Ball.TABLE_L], [0, 0]].forEach(([X, Y], i) => (i ? g.lineTo(...L(X, Y)) : g.moveTo(...L(X, Y)))); g.stroke();
+    g.beginPath(); g.moveTo(...L(0, Ball.NET_Y)); g.lineTo(...L(Ball.TABLE_W, Ball.NET_Y)); g.stroke(); // ネット
+    g.setLineDash([5, 5]); g.beginPath(); g.moveTo(...L(Ball.TABLE_W / 2, 0)); g.lineTo(...L(Ball.TABLE_W / 2, Ball.TABLE_L)); g.stroke(); g.setLineDash([]); // 中央線
+  }
+}
+$("tableStart").addEventListener("click", () => {
+  video.pause();
+  $("tableBox").classList.remove("hidden");
+  $("tableStage").style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  requestAnimationFrame(updateTableUi);
+});
+$("tableReset").addEventListener("click", () => { tableCorners = []; updateTableUi(); });
+$("tableCv").addEventListener("pointerdown", (e) => {
+  if (tableCorners.length >= 4) return;
+  const r = $("tableCv").getBoundingClientRect();
+  tableCorners.push([((e.clientX - r.left) / r.width) * video.videoWidth, ((e.clientY - r.top) / r.height) * video.videoHeight]);
+  updateTableUi();
+});
+video.addEventListener("seeked", () => drawTableCv());
+
+$("ballRun").addEventListener("click", async () => {
+  if ($("ballRun").dataset.busy) { cancelRun = true; return; }
+  const t0 = Math.max(0, +$("t0").value), t1 = Math.min(video.duration, +$("t1").value);
+  const fileFps = analysisFps(), slow = +$("slow").value || 1, n = Math.round((t1 - t0) * fileFps);
+  if (!(n >= 10)) return;
+  let table;
+  try { table = Ball.tableFromCorners(tableCorners); } catch (err) { $("ballText").textContent = err.message; return; }
+  $("ballProg").classList.remove("hidden");
+  $("ballRun").dataset.busy = "1"; $("ballRun").textContent = "中止する"; cancelRun = false;
+  video.pause();
+  try {
+    // 調べる範囲: 台のまわりと、その上の空中。画像は横640ピクセルまで縮めて調べる
+    const W = video.videoWidth, H = video.videoHeight, sc = Math.min(1, 640 / W), cw = Math.round(W * sc), ch = Math.round(H * sc);
+    const cv = document.createElement("canvas"); cv.width = cw; cv.height = ch;
+    const cg = cv.getContext("2d", { willReadFrequently: true });
+    const xs = table.corners.map((q) => q[0] * sc), ys = table.corners.map((q) => q[1] * sc);
+    const tw = Math.max(...xs) - Math.min(...xs), th = Math.max(...ys) - Math.min(...ys);
+    const roi = [Math.min(...xs) - tw * 0.3, Math.min(...ys) - th * 1.5, Math.max(...xs) + tw * 0.3, Math.max(...ys) + th * 0.15];
+    const ppm = Ball.pxPerMeter(table) * sc, ballPx = 0.04 * ppm, ballArea = Math.PI * (ballPx / 2) ** 2;
+    const opts = { color: $("ballColor").value, roi, minArea: Math.max(2, ballArea * 0.25), maxArea: ballArea * 9 + 30 };
+    const blobs = [];
+    let prev = null;
+    for (let i = 0; i < n; i++) {
+      if (cancelRun) throw new Error("中止しました。");
+      await seekTo(t0 + i / fileFps);
+      cg.drawImage(video, 0, 0, cw, ch);
+      const cur = cg.getImageData(0, 0, cw, ch).data;
+      blobs.push(Ball.findBlobs(cur, prev, cw, ch, opts));
+      prev = cur;
+      if (i % 5 === 0 || i === n - 1) { $("ballBar").style.width = `${Math.round(((i + 1) / n) * 100)}%`; $("ballText").textContent = `球を探しています ${i + 1} / ${n}コマ`; }
+    }
+    const pts = Ball.track(blobs, { maxJump: Math.max(12, (ppm * 25) / (fileFps * slow) + 6) });
+    const serves = Ball.analyzeServes(pts, fileFps * slow, table, $("server").value === "near", 1 / sc);
+    ballRes = { serves, pts, t0, fileFps, sc };
+    $("ballText").textContent = `調べ終わりました(${n}コマ、球が見つかったコマ ${pts.length}、サーブ ${serves.length}本)。`;
+    renderBall();
+    renderAt();
+  } catch (err) {
+    $("ballText").textContent = err.message || "調べられませんでした。";
+  } finally {
+    delete $("ballRun").dataset.busy; $("ballRun").textContent = "球の軌道を調べる";
+  }
+});
+function renderBall() {
+  const { serves, t0, fileFps } = ballRes;
+  if (!serves.length) { $("ballOut").innerHTML = `<p class="muted">球の軌道を見つけられませんでした。ボールの色の設定と、台の四隅の位置を確かめてください。球が小さすぎる、背景に白い物が多い、といった場合も見つけにくくなります。</p>`; return; }
+  const counts = {};
+  for (const sv of serves) { const k = sv.result.split("(")[0]; counts[k] = (counts[k] || 0) + 1; }
+  $("ballOut").innerHTML = `<p>${Object.entries(counts).map(([k, v]) => `${esc(k)} ${v}本`).join("、")}</p>
+    <canvas id="ballMap" style="width:100%;max-width:220px;height:auto;display:block;margin:0 auto" aria-label="台を上から見た着地点"></canvas>
+    <p class="muted" style="text-align:center">台を上から見た図(上が相手のエンドライン)。数字はサーブの番号です。</p>
+    <table><thead><tr><th>サーブ</th><th>結果</th><th>着地点</th></tr></thead><tbody>${serves.map((sv, i) => `<tr data-serve="${i}">
+      <td>#${i + 1}<br><span class="muted">${(t0 + sv.start / fileFps).toFixed(2)}秒</span></td>
+      <td><span class="b" style="background:${resultColor(sv.result)}">${esc(sv.result.split("(")[0])}</span><br><span class="muted">${esc(sv.result.includes("(") ? sv.result.slice(sv.result.indexOf("(")) : "")}</span></td>
+      <td>${sv.landing_cm ? `相手のエンドラインから ${sv.landing_cm.from_end}cm<br><span class="muted">カメラから見て左のサイドラインから ${sv.landing_cm.from_left}cm</span>` : "—"}</td></tr>`).join("")}</tbody></table>
+    <label class="chk"><input type="checkbox" id="ballTrail" checked><span>球の軌道とバウンドの位置を動画に重ねる</span></label>
+    <p class="muted">結果と着地点は、球が見えていた範囲からの推定です。手やラケットで球が隠れると、バウンドを見落とすことがあります。行を押すと、そのサーブに移ります。</p>`;
+  drawBallMap();
+  $("ballOut").querySelectorAll("tr[data-serve]").forEach((tr) => tr.addEventListener("click", () => {
+    video.currentTime = t0 + serves[+tr.dataset.serve].start / fileFps; stage.scrollIntoView({ behavior: "smooth" });
+  }));
+  $("ballTrail").addEventListener("change", () => renderAt());
+}
+function drawBallMap() {
+  const c = $("ballMap"), cssW = Math.min(220, c.parentElement.clientWidth), cssH = cssW * (Ball.TABLE_L / Ball.TABLE_W) * 0.9;
+  c.style.height = cssH + "px";
+  const { g, w, h } = fitCanvas(c), m = 14, near = $("server").value === "near";
+  const X = (x) => m + (x / Ball.TABLE_W) * (w - 2 * m), Y = (y) => m + (near ? 1 - y / Ball.TABLE_L : y / Ball.TABLE_L) * (h - 2 * m);
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = "#1e3a8a"; g.fillRect(X(0), m, X(Ball.TABLE_W) - X(0), h - 2 * m);
+  g.strokeStyle = "#fff"; g.lineWidth = 2; g.strokeRect(X(0), m, X(Ball.TABLE_W) - X(0), h - 2 * m);
+  g.lineWidth = 1; g.beginPath(); g.moveTo(X(Ball.TABLE_W / 2), m); g.lineTo(X(Ball.TABLE_W / 2), h - m); g.stroke();
+  g.lineWidth = 3; g.strokeStyle = "#e5e7eb"; g.beginPath(); g.moveTo(X(0) - 6, Y(Ball.NET_Y)); g.lineTo(X(Ball.TABLE_W) + 6, Y(Ball.NET_Y)); g.stroke();
+  ballRes.serves.forEach((sv, i) => {
+    if (!sv.landing) return;
+    const [x, y] = [X(sv.landing[0]), Y(sv.landing[1])];
+    g.fillStyle = resultColor(sv.result); g.beginPath(); g.arc(x, y, 9, 0, 7); g.fill();
+    g.fillStyle = "#fff"; g.font = "bold 11px sans-serif"; g.textAlign = "center"; g.fillText(String(i + 1), x, y + 4);
+  });
+  g.textAlign = "start";
+}
+function drawBallOverlay() {
+  if (!ballRes || !$("ballTrail")?.checked) return;
+  const { g, w, h } = fitCanvas(overlay), sx = w / video.videoWidth, sy = h / video.videoHeight, k = 1 / ballRes.sc;
+  const f = Math.round((video.currentTime - ballRes.t0) * ballRes.fileFps);
+  const sv = ballRes.serves.find((x) => f >= x.start - 5 && f <= x.end + ballRes.fileFps);
+  if (!sv) return;
+  g.strokeStyle = "rgba(250,204,21,.9)"; g.lineWidth = 2; g.beginPath();
+  sv.points.filter((p) => p.f <= f).forEach((p, i) => (i ? g.lineTo(p.x * k * sx, p.y * k * sy) : g.moveTo(p.x * k * sx, p.y * k * sy)));
+  g.stroke();
+  for (const b of sv.bounces) if (b.f <= f) { g.strokeStyle = resultColor(sv.result); g.lineWidth = 3; g.beginPath(); g.arc(b.x * k * sx, b.y * k * sy, 8, 0, 7); g.stroke(); }
+}
+
 // ------------------------------------------------------------------
 // 専用版: NLF・SAM 3D Body の骨格データを読み込み、MediaPipe とボタンひとつで切り替える
 // ------------------------------------------------------------------
